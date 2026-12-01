@@ -94,7 +94,7 @@ class PrepareListingContentUseCaseTest {
         assertEquals(listOf("Три кімнати", "84 кв.м", "ГАЗ"), listing.keyParameters)
         assertEquals(emptyList(), listing.additionalParameters)
         assertEquals("066-372-71-02", listing.phone)
-        assertEquals(listOf("#нерухомість", "#таунхаус", "#Ірпінь"), listing.hashtags)
+        assertEquals(listOf("#таунхаус", "#Ірпінь"), listing.hashtags)
     }
 
     @Test
@@ -120,7 +120,7 @@ class PrepareListingContentUseCaseTest {
                 "За будинком ліс і березова роща.",
                 "Дискова пила у господарському приміщенні",
             ), listing.additionalParameters, driveLine)
-            assertEquals("#нерухомість", listing.hashtags.first())
+            assertEquals(listOf("#будинок"), listing.hashtags)
         }
         assertNull(prepareContent("Диск"))
     }
@@ -144,7 +144,7 @@ class PrepareListingContentUseCaseTest {
 
         assertContains(listing.keyParameters, "Площа дуплекса: 93 м2")
         assertContains(result, "не введений в експлуатацію")
-        assertEquals(listOf("#нерухомість", "#дуплекс", "#Буча"), listing.hashtags)
+        assertEquals(listOf("#дуплекс", "#Буча"), listing.hashtags)
         assertFalse(result.contains("5000${'$'}/2"))
         assertFalse(result.contains("Вячеслав"))
         assertFalse(result.contains("google.com"))
@@ -238,7 +238,7 @@ class PrepareListingContentUseCaseTest {
         assertEquals("Держ. програми: Так", listing.governmentPrograms)
         assertEquals(listOf("Площа 44,3 м2", "Поверх 4/8"), listing.keyParameters)
         assertEquals(listOf("Новий якісний ремонт"), listing.additionalParameters)
-        assertEquals(listOf("#нерухомість", "#квартира", "#Гостомель"), listing.hashtags)
+        assertEquals(listOf("#квартира", "#Гостомель"), listing.hashtags)
         assertEquals("066-372-71-02", listing.phone)
         assertFalse(text.contains("0961733824"))
         assertFalse(text.contains("Комісія"))
