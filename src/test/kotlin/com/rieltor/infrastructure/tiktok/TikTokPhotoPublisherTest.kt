@@ -516,7 +516,7 @@ class TikTokPhotoPublisherTest {
 
         override fun find(openId: String): StoredTokens? = tokens.takeIf { it.openId == openId }
 
-        override fun latest(): StoredTokens = tokens
+        override fun load(): StoredTokens = tokens
     }
 
     private class CapturingThrottleRepository : TikTokRepository {

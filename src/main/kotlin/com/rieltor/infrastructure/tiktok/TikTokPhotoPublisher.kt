@@ -39,13 +39,18 @@ class TikTokPhotoPublisher(
     private val delayMillis: suspend (Long) -> Unit = { delay(it) },
     private val publishRepository: TikTokRepository? = null,
     private val globalCooldownMillis: Long = DEFAULT_GLOBAL_COOLDOWN_MILLIS,
+    override val profileId: String = "iryna",
 ) : PhotoPublisher {
+    override val accountId get() = auth.accountId()
     private val logger = LoggerFactory.getLogger(javaClass)
     override val destination = RepostDestination.TIKTOK
     private val publishMutex = Mutex()
     private var lastPublishAttemptAtMillis: Long? = null
 
-    override suspend fun publish(photoUrls: List<String>, caption: String?): PublishReceipt {
+    override suspend fun publish(photoUrls: List<String>, caption: String?): PublishReceipt =
+        publishAssigned(checkNotNull(accountId), photoUrls, caption) {}
+
+    override suspend fun publishAssigned(account: String, photoUrls: List<String>, caption: String?, beforeSend: () -> Unit): PublishReceipt {
         require(photoUrls.isNotEmpty()) { "At least one photo URL is required." }
         require(maxPhotoCount in 1..TIKTOK_API_MAX_PHOTO_COUNT) {
             "TikTok photo limit must be between 1 and $TIKTOK_API_MAX_PHOTO_COUNT."
@@ -63,10 +68,10 @@ class TikTokPhotoPublisher(
         val pendingPublish = publishMutex.withLock {
             var lastRateLimitError: TikTokRateLimitException? = null
             repeat(rateLimitMaxAttempts) { attempt ->
-                val accessToken = auth.validAccessToken()
+                val accessToken = auth.validAccessToken(account)
                 waitForPublishSlot()
                 try {
-                    return@withLock initializePublish(accessToken, photoUrls, caption)
+                    return@withLock initializePublish(accessToken, photoUrls, caption, beforeSend)
                 } catch (error: TikTokRateLimitException) {
                     lastRateLimitError = error
                     if (attempt + 1 < rateLimitMaxAttempts) {
@@ -97,6 +102,7 @@ class TikTokPhotoPublisher(
         accessToken: String,
         photoUrls: List<String>,
         caption: String?,
+        beforeSend: () -> Unit,
     ): PendingTikTokPublish {
         val creator = queryCreator(accessToken)
         // TikTok blocks unaudited clients from publishing anything except a private post.
@@ -145,6 +151,7 @@ class TikTokPhotoPublisher(
             photoUrls.mapNotNull(::hostOf).distinct(),
             normalizedCaption.length,
         )
+        beforeSend()
         val response = httpClient.post(PHOTO_POST_URL) {
             header(HttpHeaders.Authorization, "Bearer $accessToken")
             setBody(
@@ -224,7 +231,7 @@ class TikTokPhotoPublisher(
                         pauseTikTokPublishing("daily creator limit reported by status/fetch")
                         throw TikTokDailyPostLimitException(message)
                     }
-                    throw TikTokAuthException(message)
+                    throw TikTokRejectedException(message)
                 }
 
                 statusData.status in setOf("PROCESSING_UPLOAD", "PROCESSING_DOWNLOAD") -> Unit
@@ -334,6 +341,7 @@ class TikTokPhotoPublisher(
     private fun TikTokApiError?.ensureOk(operation: String) {
         if (this != null && code != "ok") {
             val errorMessage = "TikTok $operation failed: $code - $message (log_id=$logId)"
+            if (operation == "publish status") throw TikTokAuthException(errorMessage)
             if (code == DAILY_POST_LIMIT_CODE) {
                 pauseTikTokPublishing("$operation: daily creator limit")
                 throw TikTokDailyPostLimitException(errorMessage)
@@ -343,6 +351,8 @@ class TikTokPhotoPublisher(
                 throw TikTokPendingShareLimitException(errorMessage)
             }
             if (code == "rate_limit_exceeded") throw TikTokRateLimitException(errorMessage)
+            if (operation == "photo publish" && code in setOf("invalid_params", "scope_not_authorized", "access_token_invalid"))
+                throw TikTokRejectedException(errorMessage)
             throw TikTokAuthException(errorMessage)
         }
     }
@@ -376,6 +386,7 @@ class TikTokPhotoPublisher(
     }
 }
 
-private class TikTokRateLimitException(message: String) : TikTokAuthException(message)
-private class TikTokDailyPostLimitException(message: String) : TikTokAuthException(message)
-private class TikTokPendingShareLimitException(message: String) : PublisherBackpressureException(message)
+private class TikTokRejectedException(message: String) : TikTokAuthException(message), RepostRejected
+private class TikTokRateLimitException(message: String) : TikTokAuthException(message), RepostRejected
+private class TikTokDailyPostLimitException(message: String) : TikTokAuthException(message), RepostRejected
+private class TikTokPendingShareLimitException(message: String) : PublisherBackpressureException(message), RepostRejected

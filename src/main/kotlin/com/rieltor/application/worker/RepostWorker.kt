@@ -12,12 +12,9 @@ import com.rieltor.infrastructure.media.LocalPublicMediaStorage
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.time.delay
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import java.time.Duration
-import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -30,120 +27,117 @@ class RepostWorker(
 ) : Worker {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val logger = LoggerFactory.getLogger(javaClass)
-    private val dispatchMutexes = RepostDestination.entries.associateWith { Mutex() }
+    private val dispatch = Mutex()
     private val started = AtomicBoolean()
     private val captionFormatter = RepostCaptionFormatter()
     private val listingMapper = CatalogListingMapper()
-    private val NIGHT_START = LocalTime.of(23, 0)
-    private val MORNING_END = LocalTime.of(7, 0)
-    private val ZONE = ZoneId.of("Europe/Kyiv")
+    private val accounts = publishers.associateBy { it.profileId to it.destination }
 
     override fun start() {
         if (!started.compareAndSet(false, true)) return
-        for (publisher in publishers) {
-            scope.launch {
-                while (isActive) {
-                    try {
-                        runOnce(publisher)
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Throwable) {
-                        logger.error("Repost dispatch failed for {}", publisher.destination, error)
+        scope.launch {
+            val due = accounts.keys.associateWith { 0L }.toMutableMap()
+            val completions = kotlinx.coroutines.channels.Channel<Pair<String, RepostDestination>>(accounts.size)
+            while (isActive && due.isNotEmpty()) {
+                val ready = due.filterValues { it <= now() }.keys
+                if (ready.isNotEmpty()) {
+                    val claims = try { reserve(ready) } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        logger.error("Repost queue selection failed", e)
+                        emptyList()
                     }
-                    delay(nextDelay())
+                    ready.forEach { due[it] = nextWake(now()) }
+                    for (claim in claims) {
+                        val key = claim.slot.profile to claim.slot.destination
+                        due[key] = Long.MAX_VALUE
+                        launch {
+                            try { publish(claim) } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                logger.error("Repost failed for {}", key, e)
+                            } finally { completions.trySend(key) }
+                        }
+                    }
                 }
+                val wait = (due.values.min() - now()).coerceAtLeast(1)
+                withTimeoutOrNull(wait) { completions.receive() }?.let { due[it] = nextWake(now()) }
             }
         }
     }
 
     suspend fun runOnce() {
-        for (publisher in publishers) runOnce(publisher)
+        for (claim in reserve(accounts.keys)) publish(claim)
     }
 
-    private suspend fun runOnce(publisher: PhotoPublisher) {
-        dispatchMutexes.getValue(publisher.destination).withLock {
-            if (!isEnabled(publisher.destination)) return
-            if (settings.waitMillis(now(), publisher.destination) > 0) return
-            val attempt = prepareNextAttempt(publisher) ?: return
-            publishToDestination(attempt, publisher)
+    private suspend fun reserve(keys: Set<Pair<String, RepostDestination>>, id: Long? = null,
+                                requested: Pair<String, RepostDestination>? = null) = dispatch.withLock {
+        val time = now()
+        val slots = keys.mapNotNull { key ->
+            val publisher = accounts.getValue(key)
+            val profile = settings.profile(key.first)
+            if (!profile.enabled(key.second) || settings.waitMillis(time, key.second, key.first) > 0) return@mapNotNull null
+            val since = if (key.first == "iryna") 0 else profile.connectedAt ?: return@mapNotNull null
+            publisher.accountId?.let { CatalogRepository.Slot(key.first, key.second, it, since) }
+        }
+        repository.reserveSlots(slots, id, requested).filter { claim ->
+            val slot = claim.slot
+            if (settings.reserve(claim.job.attempt, claim.row.id, time, slot.destination, slot.profile, renew = true) == 0L) true
+            else { repository.finish(claim, RepostStatus.Failed, time); false }
         }
     }
 
-    /** One explicit send, independent of the automatic queue and its scheduling settings. */
-    suspend fun repostTikTok(id: Long): RepostStatus = dispatchMutexes.getValue(RepostDestination.TIKTOK).withLock {
-        require(id > 0) { "Expected a positive adsTab.id" }
-        val row = checkNotNull(repository.listing(id)) { "adsTab.id=$id was not found" }
-        check(row.status == ListingStatus.Active) { "adsTab.id=$id is not ACTIVE" }
-        check(repository.isAllowRepost(id)) { "adsTab.id=$id forbids reposting (без реклами)" }
-        check(row.chatId == REPOST_SOURCE_CHAT_ID) {
-            "Reposts are allowed only from chatId=$REPOST_SOURCE_CHAT_ID"
-        }
-
-        val publisher = publishers.single { it.destination == RepostDestination.TIKTOK }
-        // Validate local inputs before marking the listing as sending.
-        photoUrls(row, publisher.maxPhotoCount)
-        listingMapper.toMessage(row, settings.snapshot().repostContactPhone)
-
-        check(repository.beginRepost(id, publisher.destination, manual = true)) { "Repost is unavailable or already sending" }
-        val result = publishToDestination(RepostAttempt(row, java.util.UUID.randomUUID().toString()), publisher)
-        check(result in setOf(RepostStatus.Published, RepostStatus.DeliveredDraft)) {
-            "TikTok repost incomplete: adsTab.id=$id, status=${result.code}"
-        }
-        result
-    }
-
-    private fun isEnabled(destination: RepostDestination): Boolean {
-        val config = settings.snapshot()
-        return when (destination) {
-            RepostDestination.TIKTOK -> config.tiktokEnabled
-            RepostDestination.THREADS -> config.threadsEnabled
-        }
-    }
-
-    private fun prepareNextAttempt(publisher: PhotoPublisher): RepostAttempt? {
-        val row = repository.nextRepost(
-            publisher.destination == RepostDestination.TIKTOK,
-            publisher.destination == RepostDestination.THREADS,
-        ) ?: return null
-        val attemptId = java.util.UUID.randomUUID().toString()
-        val attempt = RepostAttempt(row, attemptId)
-        if (settings.reserve(attemptId, row.id, now(), publisher.destination) > 0) {
+    suspend fun repostTikTok(id: Long, profile: String = "iryna"): RepostStatus {
+        require(id > 0)
+        val row = checkNotNull(repository.listing(id)) { "Listing $id was not found" }
+        val requested = profile to RepostDestination.TIKTOK
+        fun saved(): RepostStatus? {
+            val job = repository.assignment(id) ?: return null
+            check(job.profile == profile && job.destination == "TIKTOK") { "Assigned to ${job.profile}/${job.destination}: ${job.status}" }
+            val status = RepostStatus.fromCode(job.status)
+            if (status == RepostStatus.Published || status == RepostStatus.DeliveredDraft) return status
+            check(status == RepostStatus.Failed || status == RepostStatus.Prepared) { "Assigned to $profile/TIKTOK: ${job.status}" }
             return null
         }
-        if (!repository.beginRepost(row.id, publisher.destination)) return null
-        return attempt
+        saved()?.let { return it }
+        check(row.chatId == REPOST_SOURCE_CHAT_ID) { "Reposts are allowed only from chatId=$REPOST_SOURCE_CHAT_ID" }
+        val claim = reserve(accounts.keys, id, requested).singleOrNull()
+            ?: return saved() ?: error("No eligible slot or listing for $profile/TIKTOK")
+        val result = publish(claim)
+        check(result == RepostStatus.Published || result == RepostStatus.DeliveredDraft) { "$profile/TIKTOK: ${result.code}" }
+        return result
     }
 
-    private suspend fun publishToDestination(attempt: RepostAttempt, publisher: PhotoPublisher): RepostStatus {
-        val row = attempt.listing
-        val destination = publisher.destination
+    private suspend fun publish(claim: CatalogRepository.Claim): RepostStatus {
+        val slot = claim.slot
+        val publisher = accounts.getValue(slot.profile to slot.destination)
         var sending = false
         val result = try {
-            val current = repository.listing(row.id)
-            check(current != null && current.status == ListingStatus.Active && current.sourceRevision == row.sourceRevision) {
-                "Advertisement changed before repost"
-            }
-            val photoUrls = photoUrls(row, publisher.maxPhotoCount)
-            val listing = listingMapper.toMessage(row, settings.snapshot().repostContactPhone)
+            val urls = photoUrls(claim.row, publisher.maxPhotoCount)
+            val profile = settings.profile(slot.profile)
+            val listing = listingMapper.toMessage(claim.row, profile.repostContactPhone).copy(contactName = profile.name)
             publisher.awaitPublishSlot()
-            check(repository.isAllowRepost(row.id)) { "Advertisement forbids reposting" }
-            val selection = settings.reserveCaption(attempt.id, destination)
-            val caption = captionFormatter.format(
-                listing, selection.style, CatalogCodes.locationName(row.location),
+            check(repository.isAllowRepost(claim.row.id))
+            val selection = settings.reserveCaption(claim.job.attempt, slot.destination, slot.profile)
+            val caption = captionFormatter.format(listing, selection.style, CatalogCodes.locationName(claim.row.location),
                 selection.conversationalVariant ?: ConversationalCaptionVariant.DIRECT,
                 selection.balancedVariant ?: BalancedCaptionVariant.STRUCTURED,
-            )
-            sending = true
-            val receipt = publisher.publish(photoUrls, caption)
+                maxLength = if (slot.destination == RepostDestination.THREADS) 500 else 4000)
+            val receipt = publisher.publishAssigned(slot.account, urls, caption) {
+                check(settings.profile(slot.profile).enabled(slot.destination) && publisher.accountId == slot.account) { "Binding changed" }
+                repository.markSending(claim, sending)
+                sending = true
+            }
             if (receipt.privacyLevel == "DRAFT") RepostStatus.DeliveredDraft else RepostStatus.Published
-        } catch (error: CancellationException) {
-            // SENDING remains persisted: restarting must not resend this listing.
-            throw error
-        } catch (error: Throwable) {
-            logger.warn("Repost failed. listing={}, destination={}, error={}", row.id, destination, error.javaClass.simpleName)
-            if (sending) RepostStatus.Unknown else RepostStatus.Failed
+        } catch (e: CancellationException) {
+            repository.finish(claim, if (sending) RepostStatus.Unknown else RepostStatus.Failed, now())
+            throw e
+        } catch (e: Exception) {
+            logger.warn("Repost failed. attempt={}, profile={}, destination={}, error={}", claim.job.attempt,
+                slot.profile, slot.destination, e.javaClass.simpleName)
+            if (sending && e !is com.rieltor.domain.repository.RepostRejected) RepostStatus.Unknown else RepostStatus.Failed
         }
-        repository.finishRepost(row.id, destination, result, now())
+        repository.finish(claim, result, now())
+        logger.info("Repost attempt={} listing={} profile={} destination={} account={} status={}",
+            claim.job.attempt, claim.row.id, slot.profile, slot.destination, slot.account, result.code)
         return result
     }
 
@@ -153,20 +147,19 @@ class RepostWorker(
         return photos.take(maxCount).map { media.publicUrl(it.fileName) }
     }
 
-    private data class RepostAttempt(val listing: AdEntity, val id: String)
-
     override fun close() {
         runBlocking { scope.coroutineContext[Job]?.cancelAndJoin() }
     }
 
-    private fun nextDelay(
-        now: LocalDateTime = LocalDateTime.now(ZONE),
-        regular: Duration = Duration.ofHours(2),
-    ): Duration {
-        val time = now.toLocalTime()
-        val inNight = time !in MORNING_END..<NIGHT_START
-        if (!inNight) return regular
-        val wakeUpDate = if (time >= NIGHT_START) now.toLocalDate().plusDays(1) else now.toLocalDate()
-        return Duration.between(now, wakeUpDate.atTime(MORNING_END))
+    internal companion object {
+        private val zone = ZoneId.of("Europe/Kyiv")
+
+        fun nextWake(time: Long): Long {
+            val local = java.time.Instant.ofEpochMilli(time).atZone(zone)
+            val hour = local.hour
+            if (hour in 7..22) return time + Duration.ofHours(2).toMillis()
+            val day = if (hour >= 23) local.toLocalDate().plusDays(1) else local.toLocalDate()
+            return day.atTime(7, 0).atZone(zone).toInstant().toEpochMilli()
+        }
     }
 }

@@ -20,6 +20,20 @@ class RepostCaptionFormatterTest {
         hashtags = listOf("#будинок", "#Гостомель"), phone = "066-372-71-02",
     )
 
+    @Test fun `long captions retain the entire assigned contact in every style`() {
+        val long = listing.copy(title = "Продам квартиру ".repeat(500), contactName = "Катерина", phone = "050-971-83-79")
+        for (selection in compactSelections + RepostCaptionSelection(RepostCaptionStyle.STANDARD)) {
+            for (limit in listOf(500, 4000)) {
+                val caption = formatter.format(long, selection.style, "Ірпінь",
+                    selection.conversationalVariant ?: ConversationalCaptionVariant.DIRECT,
+                    selection.balancedVariant ?: BalancedCaptionVariant.STRUCTURED, limit)
+                assertContains(caption, "050-971-83-79 Катерина")
+                assertTrue(caption.length <= limit)
+                assertFalse("Ірина" in caption || listing.phone in caption)
+            }
+        }
+    }
+
     @Test fun `standard caption remains byte for byte compatible`() {
         assertEquals(ListingCaptionFormatter().format(listing), formatter.format(listing, RepostCaptionStyle.STANDARD))
     }

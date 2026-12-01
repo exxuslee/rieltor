@@ -29,7 +29,7 @@ data class TopicStatistics(
 data class PublishedStatistic(
     val platform: String, val chatId: String, val messageId: String?,
     val listingId: String?, val adId: String?, val publishedAt: Long?,
-    val messageThreadId: String?, val topicName: String,
+    val messageThreadId: String?, val topicName: String, val profile: String?,
 )
 @Serializable
 data class HealthStatistics(
@@ -88,7 +88,7 @@ class StatisticsService(private val database: RoomDatabaseStore, private val clo
             },
                 publications = publications.take(limit).map { PublishedStatistic(it.kind, it.chatId.toString(),
                     it.messageId?.toString(), it.listingId?.toString(), it.adId, it.occurredAt,
-                    it.messageThreadId?.toString(), topicName(it.chatId, it.messageThreadId)) },
+                    it.messageThreadId?.toString(), topicName(it.chatId, it.messageThreadId), it.profile) },
                 publicationPeriod = period, publicationOffset = offset, hasMorePublications = publications.size > limit)
         } }
     }

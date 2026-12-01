@@ -11,6 +11,35 @@
     };
     const unfinishedTypes = new Set(['APARTMENT1', 'APARTMENT2', 'APARTMENT3', 'HOUSE', 'DUPLEX']);
 
+    function selectedValues(value) {
+        return Array.isArray(value) ? value : String(value).split(',').filter(Boolean);
+    }
+
+    function matchesCondition(code, condition) {
+        switch (condition) {
+            case 'RENOVATED': return code.endsWith('+');
+            case 'UNFINISHED': return unfinishedTypes.has(code);
+            case 'OLD_STOCK': return code.endsWith('-');
+            default: return false;
+        }
+    }
+
+    function typeCodes({propertyType = '', condition = '', rooms = ''} = {}) {
+        const types = selectedValues(propertyType);
+        const conditions = selectedValues(condition);
+        const roomCounts = selectedValues(rooms);
+        if (!types.length && !conditions.length && !roomCounts.length) return '';
+
+        const groups = types.length ? types : roomCounts.length ? ['APARTMENT'] : Object.keys(typeGroups);
+        const codes = groups.flatMap(group => typeGroups[group] || []);
+        return codes.filter(code => {
+            if (code === 'LAND') return types.includes('LAND');
+            if (code.startsWith('APARTMENT') && roomCounts.length &&
+                !roomCounts.some(room => code.startsWith(`APARTMENT${room}`))) return false;
+            return !conditions.length || conditions.some(value => matchesCondition(code, value));
+        }).join(',');
+    }
+
     async function request(path, signal) {
         const response = await fetch(`${base}${path}`, {signal, headers: {Accept: 'application/json'}});
         if (!response.ok) {
@@ -30,23 +59,7 @@
             duplexes: typeGroups.DUPLEX.join(','),
             land: typeGroups.LAND.join(',')
         },
-        typeCodes: ({propertyType = '', condition = '', rooms = ''} = {}) => {
-            const values = value => Array.isArray(value) ? value : String(value).split(',').filter(Boolean);
-            const types = values(propertyType), conditions = values(condition), roomCounts = values(rooms);
-            if (!types.length && !conditions.length && !roomCounts.length) return '';
-            let codes = types.length ? types.flatMap(type => typeGroups[type] || []) : Object.values(typeGroups).flat();
-            if (!types.length && roomCounts.length) codes = [...typeGroups.APARTMENT];
-            if (!types.length && conditions.length) codes = codes.filter(type => type !== 'LAND');
-            codes = codes.filter(type => {
-                // Room counts apply to apartments; condition does not apply to land.
-                if (type.startsWith('APARTMENT') && roomCounts.length && !roomCounts.some(room => type.startsWith(`APARTMENT${room}`))) return false;
-                if (type === 'LAND' || !conditions.length) return true;
-                return conditions.some(condition => condition === 'RENOVATED' ? type.endsWith('+')
-                    : condition === 'UNFINISHED' ? unfinishedTypes.has(type)
-                        : condition === 'OLD_STOCK' && type.endsWith('-'));
-            });
-            return codes.join(',');
-        },
+        typeCodes,
         telegramDate: item => {
             const timestamp = Number(item.timestamp);
             if (!Number.isFinite(timestamp) || timestamp <= 0) return null;

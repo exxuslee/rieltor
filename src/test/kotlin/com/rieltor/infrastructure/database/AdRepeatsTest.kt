@@ -150,11 +150,12 @@ class AdRepeatsTest {
         RoomDatabaseStore(path).use { db ->
             val repo = CatalogRepository(db)
             assertTrue(promote(repo, receive(repo, message(1))))
-            repo.finishRepost(repo.listings().single().id, RepostDestination.TIKTOK,
-                RepostStatus.Published, processingTime)
+            val id = repo.listings().single().id
+            db.blocking { it.catalogDao().updateTikTok(id, "PUBLISHED") }
         }
         BundledSQLiteDriver().open(path.toString()).use {
             it.execSQL("ALTER TABLE adsTab DROP COLUMN repeats")
+            it.restoreV39Tables()
             it.execSQL("PRAGMA user_version=36")
         }
         repeat(2) {

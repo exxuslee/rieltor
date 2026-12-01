@@ -1,6 +1,5 @@
 {
-  "schemaVersion": 1,
-  "repostContactPhone": "066-372-71-02",
+  "schemaVersion": 2,
   "serverPort": 8383,
   "databasePath": "rieltor.db",
   "secretsPath": "secrets.json",
@@ -72,16 +71,10 @@
   "driveMaxAttempts": 5,
   "driveRetryBaseMs": 60000,
   "maxCatalogPhotos": 50,
-  "minIntervalMs": 1200000,
-  "maxMessagesPer24Hours": 36,
   "tikTokMode": "DRAFT",
   "tikTokDailyLimitCooldownHours": 8,
   "repostMaxPhotoCount": 10,
   "telegramListingBotMaxPhotoCount": 100,
-  "threadsEnabled": true,
-  "tiktokEnabled": true,
-  "blockedUntil": 0,
-  "slotReservations": [],
   "monitoredTelegramChats": [
     {
       "chatId": -1002681732909,
@@ -120,5 +113,29 @@
         11
       ]
     }
-  ]
+  ],
+  "profiles": {
+    "iryna": {
+      "repostContactPhone": "066-372-71-02",
+      "minIntervalMs": 1200000,
+      "maxMessagesPer24Hours": 36,
+      "threadsEnabled": true,
+      "tiktokEnabled": true,
+      "blockedUntil": 0,
+      "slotReservations": [],
+      "name": "Ірина",
+      "threadsMaxMessagesPer24Hours": 10
+    },
+    "kateryna": {
+      "repostContactPhone": "050-971-83-79",
+      "minIntervalMs": 1200000,
+      "maxMessagesPer24Hours": 36,
+      "threadsEnabled": false,
+      "tiktokEnabled": false,
+      "blockedUntil": 0,
+      "slotReservations": [],
+      "name": "Катерина",
+      "threadsMaxMessagesPer24Hours": 10
+    }
+  }
 }

@@ -18,9 +18,9 @@ import kotlin.test.assertTrue
 
 class RepostCaptionRotationTest {
     @Test fun `publishers cycle through conversational and balanced variants without changing the main cycle`() = runBlocking {
-        Fixture(listingCount = 14).use { fixture ->
+        Fixture(listingCount = 30).use { fixture ->
             fixture.worker().use { it.runOnce() }
-            fixture.db.settings.update { it.copy(threadsEnabled = true, threadsMaxMessagesPer24Hours = 20) }
+            fixture.db.settings.updateProfile { it.copy(threadsEnabled = true, threadsMaxMessagesPer24Hours = 20) }
             fixture.worker().use { worker -> repeat(6) { worker.runOnce() } }
             fixture.worker().use { worker -> repeat(6) { worker.runOnce() } }
             val tiktok = fixture.captions.getValue(RepostDestination.TIKTOK)
@@ -49,10 +49,11 @@ class RepostCaptionRotationTest {
     @Test fun `each publisher rotates independently and manual TikTok uses the same sequence`() = runBlocking {
         Fixture().use { fixture ->
             fixture.worker().use { it.runOnce() }
-            fixture.db.settings.update { it.copy(threadsEnabled = true) }
+            fixture.db.settings.updateProfile { it.copy(threadsEnabled = true) }
             // A new worker must continue the persisted sequence.
             fixture.worker().use { worker ->
                 repeat(3) { worker.runOnce() }
+                fixture.db.settings.updateProfile { it.copy(threadsEnabled = false) }
                 worker.repostTikTok(fixture.firstId)
             }
             assertEquals(listOf(1, 2, 3, 1, 2), fixture.captions.getValue(RepostDestination.TIKTOK).map(::styleOf))
@@ -65,13 +66,13 @@ class RepostCaptionRotationTest {
             fixture.blocked = true
             fixture.worker().use { worker ->
                 worker.runOnce()
-                assertEquals(RepostCaptionStyle.STANDARD, fixture.db.settings.snapshot().tiktokCaptionRotation.nextStyle)
+                assertEquals(RepostCaptionStyle.STANDARD, fixture.db.settings.profile().tiktokCaptionRotation.nextStyle)
                 fixture.blocked = false
                 worker.runOnce()
                 assertEquals(1, styleOf(fixture.captions.getValue(RepostDestination.TIKTOK).single()))
                 Files.delete(fixture.photoPath)
                 worker.runOnce()
-                assertEquals(RepostCaptionStyle.CONVERSATIONAL, fixture.db.settings.snapshot().tiktokCaptionRotation.nextStyle)
+                assertEquals(RepostCaptionStyle.CONVERSATIONAL, fixture.db.settings.profile().tiktokCaptionRotation.nextStyle)
             }
         }
     }
@@ -94,7 +95,7 @@ class RepostCaptionRotationTest {
         else -> 2
     }
 
-    private class Fixture(listingCount: Int = 6) : AutoCloseable {
+    private class Fixture(listingCount: Int = 12) : AutoCloseable {
         private val directory = Files.createTempDirectory("repost-captions")
         val db = RoomDatabaseStore(directory.resolve("test.db"))
         private val repo = CatalogRepository(db)
@@ -107,7 +108,7 @@ class RepostCaptionRotationTest {
         val firstId: Long
 
         init {
-            db.settings.update { it.copy(minIntervalMs = 0) }
+            db.settings.updateProfile { it.copy(minIntervalMs = 0) }
             Files.write(photoPath, byteArrayOf(1))
             val ids = (1..listingCount).map { index -> repo.save(AdEntity(
                 adId = "ad-$index", chatId = REPOST_SOURCE_CHAT_ID, messageId = index.toLong(),

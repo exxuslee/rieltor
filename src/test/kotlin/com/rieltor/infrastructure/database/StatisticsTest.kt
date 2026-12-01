@@ -106,16 +106,14 @@ class StatisticsTest {
                 adId = "unique-ad", sourceRevision = "r", timestamp = now.toEpochMilli(),
                 status = ListingStatus.Active, price = 50000, currency = "USD"), now.toEpochMilli()))
             val id = repo.listings().single().id
-            assertTrue(repo.beginRepost(id, RepostDestination.TIKTOK))
-            assertTrue(repo.beginRepost(id, RepostDestination.THREADS))
-            repo.finishRepost(id, RepostDestination.TIKTOK, RepostStatus.AwaitingConfirmation, now.toEpochMilli())
+            val claim = requireNotNull(repo.claimForTest(id, RepostDestination.TIKTOK))
+            assertTrue(repo.claimForTest(id, RepostDestination.THREADS) == null)
             assertEquals(0, StatisticsService(db, clock).snapshot().channels.single().day.tiktok)
-            repo.finishRepost(id, RepostDestination.THREADS, RepostStatus.Published, now.toEpochMilli())
-            repeat(2) { repo.finishRepost(id, RepostDestination.TIKTOK, RepostStatus.Published, now.toEpochMilli()) }
+            repeat(2) { repo.finish(claim, RepostStatus.Published, now.toEpochMilli()) }
             val snapshot = StatisticsService(db, clock).snapshot()
-            assertEquals(listOf(1L, 1L, 1L, 1L, 1L), snapshot.channels.single().day.let { listOf(it.received, it.processed, it.accepted, it.tiktok, it.threads) })
+            assertEquals(listOf(1L, 1L, 1L, 1L, 0L), snapshot.channels.single().day.let { listOf(it.received, it.processed, it.accepted, it.tiktok, it.threads) })
             assertEquals(1, snapshot.channels.single().active)
-            assertEquals(setOf("TIKTOK", "THREADS"), snapshot.publications.map { it.platform }.toSet())
+            assertEquals(setOf("TIKTOK"), snapshot.publications.map { it.platform }.toSet())
             assertTrue(snapshot.publications.all { it.listingId == id.toString() && it.adId == "unique-ad" })
             repo.cleanExpired(now.toEpochMilli() + 1)
         }
@@ -123,7 +121,7 @@ class StatisticsTest {
             val snapshot = StatisticsService(db, clock).snapshot()
             assertEquals(1, snapshot.channels.single().total.received)
             assertEquals(0, snapshot.channels.single().active)
-            assertEquals(2, snapshot.publications.size)
+            assertEquals(1, snapshot.publications.size)
         }
     }
 

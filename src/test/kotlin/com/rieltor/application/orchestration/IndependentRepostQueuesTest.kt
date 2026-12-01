@@ -28,8 +28,8 @@ class IndependentRepostQueuesTest {
                 }
                 assertEquals(11, fixture.calls.count { it == RepostDestination.TIKTOK })
                 assertEquals(10, fixture.calls.count { it == RepostDestination.THREADS })
-                assertEquals(11, fixture.db.settings.snapshot().slotReservations.size)
-                assertEquals(10, fixture.db.settings.snapshot().threadsSlotReservations.size)
+                assertEquals(11, fixture.db.settings.profile().slotReservations.size)
+                assertEquals(10, fixture.db.settings.profile().threadsSlotReservations.size)
 
                 fixture.now = 5000L + 86_400_000
                 worker.runOnce()
@@ -42,12 +42,12 @@ class IndependentRepostQueuesTest {
     @Test
     fun `tiktok cooldown does not stop threads and threads quota does not stop tiktok`() = runBlocking {
         Fixture().use { fixture ->
-            fixture.db.settings.update { it.copy(blockedUntil = Long.MAX_VALUE, threadsMaxMessagesPer24Hours = 1) }
+            fixture.db.settings.updateProfile { it.copy(blockedUntil = Long.MAX_VALUE, threadsMaxMessagesPer24Hours = 1) }
             fixture.worker().use { worker ->
                 worker.runOnce()
                 assertEquals(listOf(RepostDestination.THREADS), fixture.calls.toList())
-                assertTrue(fixture.db.settings.snapshot().slotReservations.isEmpty())
-                fixture.db.settings.update { it.copy(blockedUntil = 0) }
+                assertTrue(fixture.db.settings.profile().slotReservations.isEmpty())
+                fixture.db.settings.updateProfile { it.copy(blockedUntil = 0) }
                 worker.runOnce()
                 assertEquals(listOf(RepostDestination.THREADS, RepostDestination.TIKTOK), fixture.calls.toList())
             }
@@ -82,10 +82,10 @@ class IndependentRepostQueuesTest {
         var now = 5000L
 
         init {
-            db.settings.update { it.copy(threadsEnabled = true, minIntervalMs = 0) }
+            db.settings.updateProfile { it.copy(threadsEnabled = true, minIntervalMs = 0) }
             val name = "00000000-0000-0000-0000-000000000001.jpg"
             Files.write(directory.resolve("media").resolve(name), byteArrayOf(1))
-            repeat(12) { index ->
+            repeat(30) { index ->
                 repo.save(AdEntity(
                     adId = "ad-$index", chatId = REPOST_SOURCE_CHAT_ID, messageId = index + 1L,
                     messageThreadId = 1, sourceRevision = "1", title = "Listing $index",

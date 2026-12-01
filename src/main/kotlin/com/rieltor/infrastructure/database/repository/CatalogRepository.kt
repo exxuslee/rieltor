@@ -1,5 +1,10 @@
 package com.rieltor.infrastructure.database.repository
 
+import com.rieltor.infrastructure.database.model.RepostAssignment
+import com.rieltor.infrastructure.database.model.RepostTurn
+import com.rieltor.infrastructure.database.model.StatisticsEvent
+import com.rieltor.infrastructure.config.IRYNA
+import com.rieltor.infrastructure.config.KATERYNA
 import androidx.room.immediateTransaction
 import androidx.room.useWriterConnection
 import com.rieltor.domain.model.*
@@ -142,10 +147,6 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
         return row
     }
 
-    fun nextRepost(tiktok: Boolean, threads: Boolean) = database.blocking {
-        it.catalogDao().nextRepost(tiktok, threads, REPOST_SOURCE_CHAT_ID)
-    }
-
     private suspend fun isAllowRepost(dao: CatalogDao, id: Long): Boolean {
         val row = dao.listing(id) ?: return false
         val source = row.messageId?.let { dao.source(row.chatId, it) }
@@ -257,30 +258,83 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
         }
     }
 
-    /** Atomically claim a destination; non-pending results stay out of the automatic queue. */
-    fun beginRepost(id: Long, destination: RepostDestination, manual: Boolean = false): Boolean = transaction { dao ->
-        val row = dao.listing(id) ?: return@transaction false
-        if (!manual && row.repeats != 0) return@transaction false
-        if (row.status != ListingStatus.Active || row.chatId != REPOST_SOURCE_CHAT_ID || !isAllowRepost(dao, id)) {
-            return@transaction false
-        }
-        val current = if (destination == RepostDestination.TIKTOK) row.repostTikTok else row.repostThreads
-        if (current == "SENDING" || (!manual && current != "PENDING")) return@transaction false
-        if (destination == RepostDestination.TIKTOK) dao.updateTikTok(id, "SENDING")
-        else dao.updateThreads(id, "SENDING")
-        true
+    data class Slot(val profile: String, val destination: RepostDestination, val account: String, val since: Long = 0)
+    data class Claim(val row: AdEntity, val slot: Slot, val job: RepostAssignment)
+
+    fun assignment(id: Long) = transaction { dao ->
+        dao.listing(id)?.let { dao.assignment(dao.link(it)) }
     }
 
-    fun finishRepost(id: Long, destination: RepostDestination, status: RepostStatus, now: Long) = transaction { dao ->
-        val row = dao.listing(id) ?: return@transaction
-        if (destination == RepostDestination.TIKTOK) dao.updateTikTok(id, status.code)
-        else dao.updateThreads(id, status.code)
-        if (status in setOf(RepostStatus.Published, RepostStatus.DeliveredDraft)) {
-            dao.recordStatistic(
-                com.rieltor.infrastructure.database.model.StatisticsEvent(
-                    destination.name, row.adId, row.chatId, row.messageId, row.id, row.adId, now, row.messageThreadId,
-                )
-            )
+    /** Reserve all ready slots in one writer transaction. The first pick rotates between passes. */
+    fun reserveSlots(slots: List<Slot>, id: Long? = null, requested: Pair<String, RepostDestination>? = null) = transaction { dao ->
+        val remaining = slots.toMutableList()
+        var profile = dao.preferred("profile") ?: IRYNA
+        val claims = mutableListOf<Claim>()
+        while (remaining.isNotEmpty()) {
+            val preferredDestination = dao.preferred(profile) ?: "TIKTOK"
+            val slot = remaining.firstOrNull { it.profile == profile && it.destination.name == preferredDestination }
+                ?: remaining.firstOrNull { it.profile == profile }
+            if (slot == null) {
+                profile = remaining.first().profile
+                continue
+            }
+            remaining.remove(slot)
+            val row = dao.candidate(REPOST_SOURCE_CHAT_ID, profile, slot.destination.name, slot.account,
+                slot.since, id, database.dispatchSession) ?: continue
+            check(requested == null || requested == (profile to slot.destination)) {
+                "Queue selected $profile/${slot.destination} for listing $id"
+            }
+            val identity = dao.link(row)
+            val previous = dao.assignment(identity)
+            val job = (previous ?: RepostAssignment(identity, java.util.UUID.randomUUID().toString(),
+                profile, slot.destination.name, slot.account, "PREPARED")).copy(status = "PREPARED", owner = database.dispatchSession)
+            dao.assign(job)
+            val nextProfile = if (profile == IRYNA) KATERYNA else IRYNA
+            if (claims.isEmpty()) dao.turn(RepostTurn("profile", nextProfile, dao.preferred("profile") ?: IRYNA, job.attempt))
+            if (claims.none { it.slot.profile == profile }) {
+                val other = if (slot.destination == RepostDestination.TIKTOK) "THREADS" else "TIKTOK"
+                dao.turn(RepostTurn(profile, other, preferredDestination, job.attempt))
+            }
+            claims += Claim(row, slot, job)
+            if (id != null) break
+            profile = nextProfile
         }
+        claims.toList()
+    }
+
+    fun markSending(claim: Claim, alreadySending: Boolean = false) = transaction { dao ->
+        val job = dao.attempt(claim.job.attempt)
+        check(job != null && job.owner == database.dispatchSession &&
+            job.status == (if (alreadySending) "SENDING" else "PREPARED")) { "Repost reservation changed" }
+        val row = dao.listing(claim.row.id)
+        check(row != null && row.chatId == REPOST_SOURCE_CHAT_ID && row.status == ListingStatus.Active &&
+            row.sourceRevision == claim.row.sourceRevision && row.adId == claim.row.adId &&
+            row.messageId == claim.row.messageId && row.repeats == 0 && isAllowRepost(dao, row.id)) { "Advertisement changed or forbids reposting" }
+        dao.assign(job.copy(status = "SENDING"))
+        mirrorStatus(dao, row.id, claim.slot.destination, "SENDING")
+    }
+
+    fun finish(claim: Claim, result: RepostStatus, now: Long) = transaction { dao ->
+        val row = claim.row
+        val identity = dao.identity("ad:${row.adId}") ?: return@transaction
+        val current = dao.assignment(identity) ?: return@transaction
+        val owns = current.attempt == claim.job.attempt && current.owner == database.dispatchSession &&
+            current.status in setOf("PREPARED", "SENDING")
+        val delivered = result == RepostStatus.Published || result == RepostStatus.DeliveredDraft
+        if (!owns && !delivered) return@transaction
+        if (delivered) {
+            // An edit may have joined two identities while the platform was processing this request.
+            dao.recordStatistic(StatisticsEvent(claim.slot.destination.name, row.adId, row.chatId, row.messageId, row.id,
+                row.adId, now, row.messageThreadId, claim.slot.profile))
+            if (!owns && current.status in setOf("PUBLISHED", "DELIVERED_DRAFT")) return@transaction
+        }
+        if (result == RepostStatus.Failed) dao.restoreTurn(claim.job.attempt) else dao.confirmTurn(claim.job.attempt)
+        dao.assign(claim.job.copy(identity = identity, status = result.code, owner = null))
+        dao.listing(row.id)?.takeIf { dao.identity("ad:${it.adId}") == identity }
+            ?.let { mirrorStatus(dao, it.id, claim.slot.destination, result.code) }
+    }
+
+    private suspend fun mirrorStatus(dao: CatalogDao, id: Long, destination: RepostDestination, status: String) {
+        if (destination == RepostDestination.TIKTOK) dao.updateTikTok(id, status) else dao.updateThreads(id, status)
     }
 }

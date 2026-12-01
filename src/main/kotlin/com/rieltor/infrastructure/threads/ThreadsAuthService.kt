@@ -55,9 +55,12 @@ class ThreadsAuthService(
         return long.toStored(userId).also(tokens::save)
     }
 
-    suspend fun validAccessToken(): String {
+    fun accountId(): String? = tokens.load()?.takeIf { Instant.now().epochSecond < it.accessTokenExpiresAt }?.userId
+
+    suspend fun validAccessToken(expectedAccount: String? = null): String {
         val current = tokens.load()
             ?: throw ThreadsAuthException("Threads account is not connected. Open /auth/threads/login first.")
+        check(expectedAccount == null || current.userId == expectedAccount) { "Binding changed" }
         val now = Instant.now().epochSecond
         if (now >= current.accessTokenExpiresAt) {
             throw ThreadsAuthException("Threads access token expired. Reconnect the account.")
@@ -69,7 +72,7 @@ class ThreadsAuthService(
                 append("grant_type", "th_refresh_token")
                 append("access_token", current.accessToken)
             },
-        ).toStored(current.userId).also(tokens::save).accessToken
+        ).toStored(current.userId).also { tokens.refresh(current, it) }.accessToken
     }
 
     fun connectedUserId(): String? = tokens.load()?.userId
@@ -92,11 +95,14 @@ class ThreadsAuthService(
         return payload
     }
 
-    private fun ThreadsTokenResponse.toStored(userId: String): StoredThreadsTokens = StoredThreadsTokens(
-        userId = userId,
-        accessToken = requireNotNull(accessToken),
-        accessTokenExpiresAt = Instant.now().epochSecond + (expiresIn ?: DEFAULT_TOKEN_LIFETIME_SECONDS),
-    )
+    private fun ThreadsTokenResponse.toStored(userId: String): StoredThreadsTokens {
+        check(this.userId == null || this.userId == userId) { "Threads account changed" }
+        return StoredThreadsTokens(
+            userId = userId,
+            accessToken = requireNotNull(accessToken),
+            accessTokenExpiresAt = Instant.now().epochSecond + (expiresIn ?: DEFAULT_TOKEN_LIFETIME_SECONDS),
+        )
+    }
 
     private fun requireConfigured() {
         if (!settings.threadsConfigured) throw ThreadsAuthException(

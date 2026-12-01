@@ -31,7 +31,7 @@ class NemishaieveLocationMigrationTest {
             val repo = CatalogRepository(db)
             (unchanged + original + horenka).forEach(repo::save)
         }
-        BundledSQLiteDriver().open(path.toString()).use { it.execSQL("PRAGMA user_version=38") }
+        BundledSQLiteDriver().open(path.toString()).use { it.restoreV39Tables(); it.execSQL("PRAGMA user_version=38") }
         repeat(2) {
             RoomDatabaseStore(path).use { db ->
                 val repo = CatalogRepository(db)

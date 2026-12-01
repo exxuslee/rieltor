@@ -14,6 +14,7 @@ data class StatisticsEvent(
     val adId: String? = null,
     val occurredAt: Long?,
     val messageThreadId: Long? = null,
+    val profile: String? = null,
 )
 
 data class ChannelCount(val chatId: Long, val messageThreadId: Long?, val kind: String, val count: Long)

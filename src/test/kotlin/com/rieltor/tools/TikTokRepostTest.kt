@@ -1,5 +1,6 @@
 package com.rieltor.tools
 
+import com.rieltor.infrastructure.database.*
 import com.rieltor.application.worker.RepostWorker
 import com.rieltor.domain.model.*
 import com.rieltor.domain.repository.PhotoPublisher
@@ -26,7 +27,7 @@ class TikTokRepostTest {
     fun `manual repost targets exact id preserves history and reports uncertain sends`() = runBlocking {
         val directory = Files.createTempDirectory("manual-tiktok")
         RoomDatabaseStore(directory.resolve("test.db")).use { db ->
-            db.settings.update { it.copy(tiktokEnabled = false, threadsEnabled = true) }
+            db.settings.updateProfile { it.copy(tiktokEnabled = false, threadsEnabled = true) }
             val repo = CatalogRepository(db)
             val media = LocalPublicMediaStorage(directory.resolve("media"), "https://media.example")
             val fileName = "00000000-0000-0000-0000-000000000001.jpg"
@@ -50,7 +51,7 @@ class TikTokRepostTest {
                 override suspend fun publish(photoUrls: List<String>, caption: String?): PublishReceipt {
                     calls++
                     assertEquals(listOf("https://media.example/media/$fileName"), photoUrls)
-                    assertTrue(caption.orEmpty().contains("Listing 1"))
+                    assertContains(caption.orEmpty(), "Listing")
                     if (fail) error("Response lost")
                     return PublishReceipt("publish-$calls", "creator", if (draft) "DRAFT" else "SELF_ONLY")
                 }
@@ -59,21 +60,22 @@ class TikTokRepostTest {
                 assertFailsWith<IllegalStateException> { worker.repostTikTok(999999) }
                 assertFailsWith<IllegalStateException> { worker.repostTikTok(hiddenId) }
                 assertFailsWith<IllegalStateException> { worker.repostTikTok(noPhotosId) }
-                db.settings.update { it.copy(blockedUntil = Long.MAX_VALUE) }
+                db.settings.updateProfile { it.copy(blockedUntil = Long.MAX_VALUE) }
                 assertEquals(0, calls)
                 worker.runOnce()
                 assertEquals(0, calls)
+                assertFailsWith<IllegalStateException> { worker.repostTikTok(id) }
+                db.settings.updateProfile { it.copy(blockedUntil = 0, tiktokEnabled = true, minIntervalMs = 0) }
                 assertEquals(RepostStatus.Published, worker.repostTikTok(id))
-                assertEquals(Long.MAX_VALUE, db.settings.snapshot().blockedUntil)
+                assertEquals(RepostStatus.Published, worker.repostTikTok(id))
                 draft = true
-                assertEquals(RepostStatus.DeliveredDraft, worker.repostTikTok(id))
-                assertEquals("PENDING", repo.listing(newerId)?.repostTikTok)
-                assertEquals("PENDING", repo.listing(id)?.repostThreads)
+                assertEquals(RepostStatus.DeliveredDraft, worker.repostTikTok(newerId))
+                assertEquals(RepostStatus.DeliveredDraft, worker.repostTikTok(newerId))
                 fail = true
-                assertFailsWith<IllegalStateException> { worker.repostTikTok(id) }
-                assertEquals("UNKNOWN", repo.listing(id)?.repostTikTok)
-                assertFailsWith<IllegalStateException> { worker.repostTikTok(id) }
-                assertEquals(4, calls)
+                val uncertain = add(5)
+                repeat(2) { assertFailsWith<IllegalStateException> { worker.repostTikTok(uncertain) } }
+                assertEquals("UNKNOWN", repo.listing(uncertain)?.repostTikTok)
+                assertEquals(3, calls)
             }
         }
     }
@@ -87,11 +89,11 @@ class TikTokRepostTest {
                 sourceRevision = "1", title = "Listing", price = 10000, currency = "USD",
                 timestamp = 1, status = ListingStatus.Active))
             val destination = RepostDestination.TIKTOK
-            assertTrue(repo.beginRepost(id, destination, manual = true))
-            assertFalse(repo.beginRepost(id, destination, manual = true))
-            repo.finishRepost(id, destination, RepostStatus.Failed, 4)
-            assertFalse(repo.beginRepost(id, destination))
-            assertTrue(repo.beginRepost(id, destination, manual = true))
+            val claim = requireNotNull(repo.claimForTest(id, destination))
+            assertFalse(repo.claimForTest(id, destination) != null)
+            repo.finish(claim, RepostStatus.Failed, 4)
+            assertTrue(repo.claimForTest(id, destination) != null)
+            assertFalse(repo.claimForTest(id, destination) != null)
         }
     }
 }

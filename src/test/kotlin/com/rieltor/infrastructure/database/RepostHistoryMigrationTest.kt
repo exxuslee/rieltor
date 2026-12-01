@@ -35,7 +35,13 @@ class RepostHistoryMigrationTest {
                 val repo = CatalogRepository(db)
                 assertEquals(listOf("PUBLISHED", "DELIVERED_DRAFT", "UNKNOWN", "FAILED", "SENDING", "PENDING"),
                     repo.listings().sortedBy { it.id }.map { it.repostTikTok })
-                assertEquals(6L, repo.nextRepost(true, false)?.id)
+                assertEquals("PUBLISHED", repo.assignment(4)?.status)
+                assertEquals("UNKNOWN", repo.assignment(3)?.status)
+                assertEquals("UNKNOWN", repo.assignment(5)?.status)
+                val history = db.blocking { it.statisticsDao().publications(null, 50, 0) }
+                assertEquals(100L, history.single { it.listingId == 4L }.occurredAt)
+                assertTrue(history.all { it.profile == "iryna" })
+                assertEquals(6L, db.nextCandidate(true, false)?.id)
                 assertTrue(repo.listings().all { it.repostThreads == "PENDING" })
             }
         }

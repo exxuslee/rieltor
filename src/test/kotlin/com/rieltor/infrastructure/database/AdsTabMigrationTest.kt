@@ -138,8 +138,7 @@ class AdsTabMigrationTest {
             db.blocking { room ->
                 val dao = room.catalogDao()
                 assertEquals(42L, dao.query(CatalogListingQueryFactory.create(CatalogFilter(programs = listOf("TEST")))).single().id)
-                assertEquals(42L, dao.nextRepost(false, true, -100)?.id)
-                assertNull(dao.nextRepost(true, false, -100))
+                assertEquals("PUBLISHED", repo.assignment(42)?.status)
             }
         }
         assertEquals(before, snapshot())
@@ -151,10 +150,9 @@ class AdsTabMigrationTest {
             val repo = CatalogRepository(db)
             repo.save(repo.listings().single().copy(title = "Updated"))
             assertEquals("Updated", repo.listing(42)?.title)
-            repo.finishRepost(42, com.rieltor.domain.model.RepostDestination.THREADS, com.rieltor.domain.model.RepostStatus.Failed, 5000)
-            assertEquals("FAILED", repo.listing(42)?.repostThreads)
+            assertEquals("PUBLISHED", repo.assignment(42)?.status)
             assertEquals("PUBLISHED", repo.listing(42)?.repostTikTok)
-            assertNull(repo.nextRepost(false, true))
+            assertNull(db.nextCandidate(false, true))
             db.blocking { it.catalogDao().deleteListing(42) }
             assertTrue(repo.listings().isEmpty())
         }

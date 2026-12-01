@@ -22,10 +22,10 @@ class JsonSettingsStoreTest {
     }
     @Test fun `quota and cooldown survive restart and duplicate reservation is idempotent`() {
         val path = Files.createTempDirectory("settings-test").resolve("settings.json")
-        JsonSettingsStore(path, LocalSettings(minIntervalMs = 1000, maxMessagesPer24Hours = 1)).use {
+        JsonSettingsStore(path, LocalSettings(profiles = defaultProfiles(RepostProfile(minIntervalMs = 1000, maxMessagesPer24Hours = 1)))).use {
             assertEquals(0, it.reserve("attempt", 1, 1000))
             assertEquals(0, it.reserve("attempt", 1, 1000))
-            assertEquals(1, it.snapshot().slotReservations.size)
+            assertEquals(1, it.profile().slotReservations.size)
         }
         JsonSettingsStore(path).use {
             assertTrue(it.waitMillis(2000) > 0)

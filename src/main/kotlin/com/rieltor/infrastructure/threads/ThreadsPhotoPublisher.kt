@@ -19,19 +19,25 @@ class ThreadsPhotoPublisher(
     private val json: Json,
     private val statusPollDelayMillis: Long = 15_000,
     private val maxStatusAttempts: Int = 20,
+    private val includeCatalogLink: () -> Boolean = { Random.nextInt(10) == 0 },
+    override val profileId: String = "iryna",
 ) : PhotoPublisher {
+    override val accountId get() = auth.accountId()
     private val logger = LoggerFactory.getLogger(javaClass)
     override val destination = RepostDestination.THREADS
     override val maxPhotoCount = MAX_PHOTO_COUNT
 
-    override suspend fun publish(photoUrls: List<String>, caption: String?): PublishReceipt {
+    override suspend fun publish(photoUrls: List<String>, caption: String?): PublishReceipt =
+        publishAssigned(checkNotNull(accountId), photoUrls, caption) {}
+
+    override suspend fun publishAssigned(account: String, photoUrls: List<String>, caption: String?, beforeSend: () -> Unit): PublishReceipt {
         require(photoUrls.isNotEmpty()) { "At least one photo URL is required." }
         require(photoUrls.size <= maxPhotoCount) { "Threads accepts at most $maxPhotoCount photos per carousel." }
-        val token = auth.validAccessToken()
+        val token = auth.validAccessToken(account)
         logger.info("Threads publishing started. photoCount={}", photoUrls.size)
         val description = caption.orEmpty().trim().take(MAX_TEXT_LENGTH)
-        val catalogUrl = if (Random.nextInt(10) == 0) CATALOG_URL else ""
-        val withCatalog = "$description\n\n$catalogUrl"
+        val catalogUrl = if (includeCatalogLink()) CATALOG_URL else ""
+        val withCatalog = listOf(description, catalogUrl).filter(String::isNotBlank).joinToString("\n\n")
         val text = if (catalogUrl.isNotBlank() && withCatalog.length <= MAX_TEXT_LENGTH) withCatalog else description
         val containerId = if (photoUrls.size == 1) {
             createContainer(token, "IMAGE", mapOf("image_url" to photoUrls.single(), "text" to text))
@@ -50,6 +56,7 @@ class ThreadsPhotoPublisher(
             )
         }
         waitUntilReady(containerId, token)
+        beforeSend()
         val response = httpClient.post("$GRAPH_URL/me/threads_publish") {
             parameter("creation_id", containerId)
             parameter("access_token", token)
@@ -61,7 +68,7 @@ class ThreadsPhotoPublisher(
 
         return PublishReceipt(
             publishId = published,
-            creatorName = auth.connectedUserId().orEmpty(),
+            creatorName = account,
             privacyLevel = "PROFILE_DEFAULT",
             destination = destination,
         )
@@ -152,6 +159,8 @@ class ThreadsPhotoPublisher(
                     )
                 }, message=${safe(error?.message ?: "Missing response id or API error", token)}"
         logger.warn("Threads API request failed. {}", details)
+        if (operation == "publish" && status in setOf(400, 401, 403, 429) && error != null && error.isTransient != true)
+            throw ThreadsRejectedException("Threads request failed: $details")
         throw ThreadsAuthException("Threads request failed: $details")
     }
 
@@ -169,3 +178,5 @@ class ThreadsPhotoPublisher(
         const val CATALOG_URL = "https://rieltor.dpdns.org/catalog"
     }
 }
+
+private class ThreadsRejectedException(message: String) : ThreadsAuthException(message), com.rieltor.domain.repository.RepostRejected

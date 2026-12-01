@@ -1,5 +1,6 @@
 package com.rieltor.application.orchestration
 
+import com.rieltor.infrastructure.database.*
 import com.rieltor.application.worker.RepostWorker
 import com.rieltor.domain.model.*
 import com.rieltor.domain.repository.PhotoPublisher
@@ -18,7 +19,7 @@ class RepostWorkerTest {
     fun `automatic queues publish only zero repeat listings without reserving slots for repeats`() = runBlocking {
         val directory = Files.createTempDirectory("repost-no-repeats")
         RoomDatabaseStore(directory.resolve("test.db")).use { db ->
-            db.settings.update { it.copy(tiktokEnabled = true, threadsEnabled = true, minIntervalMs = 0) }
+            db.settings.updateProfile { it.copy(tiktokEnabled = true, threadsEnabled = true, minIntervalMs = 0) }
             val repo = CatalogRepository(db)
             val media = LocalPublicMediaStorage(directory.resolve("media"), "https://media.example")
             val fileName = "00000000-0000-0000-0000-000000000001.jpg"
@@ -50,15 +51,15 @@ class RepostWorkerTest {
                 worker.runOnce()
                 worker.runOnce()
             }
-            assertEquals(RepostDestination.entries.toList(), calls)
-            assertEquals(listOf(originalId), db.settings.snapshot().slotReservations.map { it.listingId })
-            assertEquals(listOf(originalId), db.settings.snapshot().threadsSlotReservations.map { it.listingId })
+            assertEquals(listOf(RepostDestination.TIKTOK), calls)
+            assertEquals(listOf(originalId), db.settings.profile().slotReservations.map { it.listingId })
+            assertTrue(db.settings.profile().threadsSlotReservations.isEmpty())
             for (id in repeatedIds) {
                 assertEquals("PENDING", repo.listing(id)?.repostTikTok)
                 assertEquals("PENDING", repo.listing(id)?.repostThreads)
             }
-            assertNull(repo.nextRepost(true, false))
-            assertNull(repo.nextRepost(false, true))
+            assertNull(db.nextCandidate(true, false))
+            assertNull(db.nextCandidate(false, true))
         }
     }
 
@@ -66,7 +67,7 @@ class RepostWorkerTest {
     fun `other chats cannot repost automatically or manually and do not consume slots`() = runBlocking<Unit> {
         val directory = Files.createTempDirectory("repost-source")
         RoomDatabaseStore(directory.resolve("test.db")).use { db ->
-            db.settings.update { it.copy(tiktokEnabled = true, threadsEnabled = true, minIntervalMs = 0) }
+            db.settings.updateProfile { it.copy(tiktokEnabled = true, threadsEnabled = true, minIntervalMs = 0) }
             val repo = CatalogRepository(db)
             val media = LocalPublicMediaStorage(directory.resolve("media"), "https://media.example")
             val fileName = "00000000-0000-0000-0000-000000000001.jpg"
@@ -92,19 +93,18 @@ class RepostWorkerTest {
             RepostWorker(repo, db.settings, publishers, media) { 5000L }.use { worker ->
                 worker.runOnce()
                 assertTrue(calls.isEmpty())
-                assertTrue(db.settings.snapshot().slotReservations.isEmpty())
+                assertTrue(db.settings.profile().slotReservations.isEmpty())
                 val error = assertFailsWith<IllegalStateException> { worker.repostTikTok(deniedId) }
                 assertContains(error.message.orEmpty(), "-1002681732909")
                 for (destination in RepostDestination.entries) {
-                    assertFalse(repo.beginRepost(deniedId, destination))
-                    assertFalse(repo.beginRepost(deniedId, destination, manual = true))
+                    assertFalse(repo.claimForTest(deniedId, destination) != null)
                 }
                 repo.save(allowed)
                 worker.runOnce()
-                assertEquals(RepostDestination.entries.toSet(), calls.toSet())
-                assertEquals(2, calls.size)
+                assertEquals(listOf(RepostDestination.TIKTOK), calls)
+                assertEquals(1, calls.size)
                 worker.runOnce()
-                assertEquals(2, calls.size)
+                assertEquals(1, calls.size)
                 assertNotNull(repo.publicListing(deniedId))
             }
         }
@@ -115,7 +115,7 @@ class RepostWorkerTest {
         for (invalidPhotos in listOf(true, false)) {
             val directory = Files.createTempDirectory("repost-invalid")
             RoomDatabaseStore(directory.resolve("test.db")).use { db ->
-                db.settings.update { it.copy(minIntervalMs = 0) }
+                db.settings.updateProfile { it.copy(minIntervalMs = 0) }
                 val repo = CatalogRepository(db)
                 val media = LocalPublicMediaStorage(directory.resolve("media"), "https://media.example")
                 val fileName = "00000000-0000-0000-0000-000000000001.jpg"
@@ -156,10 +156,10 @@ class RepostWorkerTest {
     }
 
     @Test
-    fun `backpressure skips listing rather than retrying it`() = runBlocking {
+    fun `known preflight failure retries the original assignment after cooldown`() = runBlocking {
         val directory = Files.createTempDirectory("repost-backpressure")
         RoomDatabaseStore(directory.resolve("test.db")).use { db ->
-            db.settings.update { it.copy(minIntervalMs = 1000) }
+            db.settings.updateProfile { it.copy(minIntervalMs = 1000) }
             val repo = CatalogRepository(db)
             val media = LocalPublicMediaStorage(directory.resolve("media"), "https://media.example")
             val fileName = "00000000-0000-0000-0000-000000000001.jpg"
@@ -194,13 +194,12 @@ class RepostWorkerTest {
                 assertEquals("FAILED", repo.listing(id)?.repostTikTok)
                 now += 1000
                 worker.runOnce()
-                assertEquals("FAILED", repo.listing(id)?.repostTikTok)
-                assertEquals("FAILED", repo.listing(id)?.repostTikTok)
-                assertTrue(db.blocking { it.statisticsDao().counts(null) }.none { it.kind == "TIKTOK" })
-                assertEquals(0, calls)
+                assertEquals("DELIVERED_DRAFT", repo.listing(id)?.repostTikTok)
+                assertEquals(1, db.blocking { it.statisticsDao().counts(null) }.single { it.kind == "TIKTOK" }.count)
+                assertEquals(1, calls)
                 now += 1000
                 worker.runOnce()
-                assertEquals(0, calls)
+                assertEquals(1, calls)
             }
         }
     }
@@ -209,7 +208,7 @@ class RepostWorkerTest {
     fun `newest after cooldown publishes and failed destination does not repeat successful one`() = runBlocking {
         val directory = Files.createTempDirectory("repost-newest")
         RoomDatabaseStore(directory.resolve("test.db")).use { db ->
-            db.settings.update { it.copy(threadsEnabled = true, minIntervalMs = 0, blockedUntil = 5000,
+            db.settings.updateProfile { it.copy(threadsEnabled = true, minIntervalMs = 0, blockedUntil = 5000,
                 repostContactPhone = "test-contact") }
             val repo = CatalogRepository(db)
             val media = LocalPublicMediaStorage(directory.resolve("media"), "https://media.example")
@@ -240,14 +239,14 @@ class RepostWorkerTest {
             }
             var now = 1000L
             val service = RepostWorker(repo, db.settings, listOf(tiktok, threads), media) { now }
-            service.runOnce(); assertTrue(db.settings.snapshot().slotReservations.isEmpty())
+            service.runOnce(); assertTrue(db.settings.profile().slotReservations.isEmpty())
             assertTrue(captions.isEmpty())
-            val newest = add(2); now = 5000
+            add(2); now = 5000
             service.runOnce(); assertTrue(captions.single().contains("Listing 2"))
             assertTrue(captions.single().contains("test-contact"))
-            assertEquals(RepostStatus.Unknown, RepostStatus.fromCode(repo.listing(newest)!!.repostThreads))
-            service.runOnce(); assertEquals(2, captions.size)
-            service.runOnce(); assertEquals(2, captions.size)
+            assertEquals(RepostStatus.Unknown, RepostStatus.fromCode(repo.listing(1)!!.repostThreads))
+            service.runOnce(); assertEquals(1, captions.size)
+            service.runOnce(); assertEquals(1, captions.size)
             service.close()
         }
     }

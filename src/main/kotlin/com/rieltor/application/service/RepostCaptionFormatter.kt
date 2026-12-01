@@ -17,10 +17,17 @@ class RepostCaptionFormatter {
         location: String = "",
         conversationalVariant: ConversationalCaptionVariant = DIRECT,
         balancedVariant: BalancedCaptionVariant = STRUCTURED,
-    ): String = when (style) {
-        RepostCaptionStyle.STANDARD -> checkNotNull(standard.format(listing))
-        RepostCaptionStyle.CONVERSATIONAL -> compact(listing, location, conversational = true, variant = conversationalVariant)
-        RepostCaptionStyle.BALANCED -> compact(listing, location, conversational = false, balancedVariant = balancedVariant)
+        maxLength: Int = 4000,
+    ): String {
+        val text = when (style) {
+            RepostCaptionStyle.STANDARD -> checkNotNull(standard.format(listing))
+            RepostCaptionStyle.CONVERSATIONAL -> compact(listing, location, conversational = true, variant = conversationalVariant)
+            RepostCaptionStyle.BALANCED -> compact(listing, location, conversational = false, balancedVariant = balancedVariant)
+        }
+
+        if (text.length <= maxLength) return text
+        val contact = "🤙 ${listing.phone} ${listing.contactName}"
+        return shorten(text.substringBefore(contact), maxLength - contact.length - 2) + "\n\n" + contact
     }
 
     private fun compact(
@@ -46,7 +53,7 @@ class RepostCaptionFormatter {
             FEATURES -> "Деталі — пишіть."
             OVERVIEW -> "Перегляд — за телефоном."
         }
-        val footer = "$contact\n${listing.phone} Ірина"
+        val footer = "$contact\n${listing.phone} ${listing.contactName}"
         val place = listOf(location, listing.address.orEmpty()).filter(String::isNotBlank).distinct().joinToString(", ")
 
         // Keep the property, location, price and contact ahead of optional details.

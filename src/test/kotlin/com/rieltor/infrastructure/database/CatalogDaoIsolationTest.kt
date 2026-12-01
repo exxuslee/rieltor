@@ -84,14 +84,14 @@ class CatalogDaoIsolationTest {
             val repo = CatalogRepository(db)
             val id = repo.save(ad())
             val stale = assertNotNull(repo.listing(id))
-            assertTrue(repo.beginRepost(id, RepostDestination.TIKTOK))
-            repo.finishRepost(id, RepostDestination.TIKTOK, RepostStatus.Published, 200)
+            val claim = requireNotNull(repo.claimForTest(id, RepostDestination.TIKTOK))
+            repo.finish(claim, RepostStatus.Published, 200)
             repo.save(stale.copy(title = "Edited"))
             val updated = assertNotNull(repo.listing(id))
             assertEquals("Edited", updated.title)
             assertEquals("PUBLISHED", updated.repostTikTok)
             assertEquals("PENDING", updated.repostThreads)
-            assertNull(repo.nextRepost(true, false))
+            assertNull(db.nextCandidate(true, false))
         }
     }
 }

@@ -18,7 +18,6 @@ import com.rieltor.infrastructure.google.GoogleDriveAuthService
 import com.rieltor.infrastructure.google.GoogleDrivePhotoSource
 import com.rieltor.infrastructure.media.LocalPublicMediaStorage
 import com.rieltor.infrastructure.media.VerificationFileStorage
-import com.rieltor.infrastructure.oauth.OAuthStateStore
 import com.rieltor.infrastructure.oauth.provider.GoogleDriveOAuthProvider
 import com.rieltor.infrastructure.oauth.provider.ThreadsOAuthProvider
 import com.rieltor.infrastructure.oauth.provider.TikTokOAuthProvider
@@ -42,14 +41,6 @@ import org.koin.core.qualifier.named
 import org.koin.dsl.module
 import java.nio.file.Path
 
-val tikTokOAuthState = named("tiktok-oauth-state")
-val googleOAuthState = named("google-oauth-state")
-val threadsOAuthState = named("threads-oauth-state")
-
-private val tikTokOAuthLogin = named("tiktok-oauth-login")
-private val googleOAuthLogin = named("google-oauth-login")
-private val threadsOAuthLogin = named("threads-oauth-login")
-
 /** Directory with the platform ownership files served at the site root. */
 private val verificationDirectory = Path.of("docs")
 
@@ -70,12 +61,10 @@ private fun configurationModule(settingsStore: JsonSettingsStore) = module {
 private val persistenceModule = module {
     single { RoomDatabaseStore(databasePath(get<JsonSettingsStore>().snapshot()), get(), ownsSettings = false) }
     single { CatalogRepository(get()) }
-    single { JsonCredentialStore(credentialsPath(get<JsonSettingsStore>().snapshot())) }
+    single { JsonCredentialStore(credentialsPath(get<JsonSettingsStore>().snapshot())).also { it.initialize() } }
     single<SecretRepository> { get<JsonCredentialStore>() }
-    single<TikTokTokenRepository> { JsonTikTokTokenRepository(get()) }
-    single<TikTokRepository> { TikTokRepositoryImpl(get()) }
     single<GoogleDriveTokenRepository> { JsonGoogleDriveTokenRepository(get()) }
-    single<ThreadsTokenRepository> { JsonThreadsTokenRepository(get()) }
+
 
 
 }
@@ -114,21 +103,30 @@ private val applicationModule = module {
     single { CatalogQueryService(get(), get()) }
     single {
         val app = get<ApplicationSettings>()
-        RepostWorker(get(), get(), buildList {
-            add(get<TikTokPhotoPublisher>())
-            if (app.threadsConfigured) add(get<ThreadsPhotoPublisher>())
-        }, get())
+        val publishers = listOf(IRYNA, KATERYNA).flatMap { profile ->
+            buildList<PhotoPublisher> {
+                add(get<TikTokPhotoPublisher>(named(profile)))
+                if (app.threadsConfigured) add(get<ThreadsPhotoPublisher>(named(profile)))
+            }
+        }
+        RepostWorker(get(), get(), publishers, get())
     }
 }
 private val integrationModule = module {
     single<LandingLeadNotifier> { TelegramLandingLeadNotifier(get(), get()) }
-    single { TikTokAuthService(get(), get(), get(), get()) }
-    single(tikTokOAuthState) { OAuthStateStore() }
-    single { ThreadsAuthService(get(), get(), get(), get()) }
-    single(threadsOAuthState) { OAuthStateStore() }
     single { GoogleDriveAuthService(get(), get(), get(), get()) }
-    single(googleOAuthState) { OAuthStateStore() }
-
+    for (profile in listOf(IRYNA, KATERYNA)) {
+        val key = named(profile)
+        single(key) { TikTokAuthService(get(), get(), JsonTikTokTokenRepository(get(), profile), get()) }
+        single(key) { ThreadsAuthService(get(), get(), JsonThreadsTokenRepository(get(), profile), get()) }
+        single(key) {
+            val app = get<ApplicationSettings>()
+            TikTokPhotoPublisher(get(), get(key), get(), tikTokMode = app.tikTokMode,
+                maxPhotoCount = app.repostMaxPhotoCount, publishRepository = TikTokRepositoryImpl(get(), profile),
+                globalCooldownMillis = app.tikTokDailyLimitCooldownHours * 3_600_000L, profileId = profile)
+        }
+        single(key) { ThreadsPhotoPublisher(get(), get(key), get(), profileId = profile) }
+    }
     single { GoogleDrivePhotoSource(get(), get(), get()) }
     single<ExternalPhotoSource> { get<GoogleDrivePhotoSource>() }
     single { TelegramBotApiReplySender(get<ApplicationSettings>().telegramListingBotToken) }
@@ -147,18 +145,6 @@ private val integrationModule = module {
         CleanupWorker(get<ApplicationSettings>().mediaDirectory, catalogRepository = get())
     }
 
-    single {
-        TikTokPhotoPublisher(
-            httpClient = get(),
-            auth = get(),
-            json = get(),
-            tikTokMode = get<ApplicationSettings>().tikTokMode,
-            maxPhotoCount = get<ApplicationSettings>().repostMaxPhotoCount,
-            publishRepository = get(),
-            globalCooldownMillis = get<ApplicationSettings>().tikTokDailyLimitCooldownHours * 3_600_000L,
-        )
-    }
-    single { ThreadsPhotoPublisher(get(), get(), get()) }
     single<TelegramInboxSource> {
         val settings = get<ApplicationSettings>()
         TelegramClientAdapter(
@@ -181,17 +167,15 @@ private val webModule = module {
     single { VerificationFileStorage(verificationDirectory) }
     single { CatalogListingApi(get<ApplicationSettings>().publicBaseUrl, get(), get(), get()) }
 
-    single(tikTokOAuthLogin) { OAuthLoginService(TikTokOAuthProvider(get()), get(tikTokOAuthState)) }
-    single(googleOAuthLogin) { OAuthLoginService(GoogleDriveOAuthProvider(get()), get(googleOAuthState)) }
-    single(threadsOAuthLogin) { OAuthLoginService(ThreadsOAuthProvider(get()), get(threadsOAuthState)) }
     single {
-        OAuthRegistry(
-            listOf(
-                get<OAuthLoginService>(tikTokOAuthLogin),
-                get<OAuthLoginService>(googleOAuthLogin),
-                get<OAuthLoginService>(threadsOAuthLogin),
-            )
-        )
+        val providers = buildMap<Pair<String, String>, com.rieltor.application.port.OAuthProvider> {
+            put(IRYNA to "google", GoogleDriveOAuthProvider(get()))
+            for (profile in listOf(IRYNA, KATERYNA)) {
+                put(profile to "tiktok", TikTokOAuthProvider(get<TikTokAuthService>(named(profile))))
+                put(profile to "threads", ThreadsOAuthProvider(get<ThreadsAuthService>(named(profile))))
+            }
+        }
+        OAuthRegistry(providers, get())
     }
 
     single {

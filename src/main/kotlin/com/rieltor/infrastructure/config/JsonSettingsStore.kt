@@ -2,7 +2,7 @@ package com.rieltor.infrastructure.config
 
 import com.rieltor.domain.model.*
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.Files
@@ -32,20 +32,14 @@ data class MonitoredTelegramChat(
     val name: String = "",
 )
 
+const val IRYNA = "iryna"
+const val KATERYNA = "kateryna"
+
 @Serializable
-data class LocalSettings(
-    val schemaVersion: Int = 1,
-    val generation: Long = 0,
-    val stabilityWindowMinutes: Long = 20,
-    val topicTypeMapping: Map<String, String> = emptyMap(),
-    val topicNames: Map<String, String> = emptyMap(),
-    val uahPerUsd: Double = 45.0,
-    val usdPerEur: Double = 1.1,
-    val driveFileDelayMs: Long = 500,
-    val driveJobDelayMin: Long = 1,
-    val driveMaxAttempts: Int = 5,
-    val driveRetryBaseMs: Long = 60_000,
-    val maxCatalogPhotos: Int = 50,
+data class RepostProfile(
+    val name: String = "Ірина",
+    val repostContactPhone: String = "066-372-71-02",
+    val connectedAt: Long? = null,
     val minIntervalMs: Long = 20 * 60_000,
     val maxMessagesPer24Hours: Int = 36,
     val threadsMaxMessagesPer24Hours: Int = 10,
@@ -57,6 +51,33 @@ data class LocalSettings(
     val threadsSlotReservations: List<SlotReservation> = emptyList(),
     val tiktokCaptionRotation: CaptionRotation = CaptionRotation(),
     val threadsCaptionRotation: CaptionRotation = CaptionRotation(),
+) {
+    fun enabled(destination: RepostDestination) =
+        if (destination == RepostDestination.TIKTOK) tiktokEnabled else threadsEnabled
+}
+
+internal fun defaultProfiles(iryna: RepostProfile = RepostProfile()) = mapOf(
+    IRYNA to iryna,
+    KATERYNA to RepostProfile(name = "Катерина", repostContactPhone = "050-971-83-79",
+        tiktokEnabled = false, threadsEnabled = false, minIntervalMs = iryna.minIntervalMs,
+        maxMessagesPer24Hours = iryna.maxMessagesPer24Hours, threadsMaxMessagesPer24Hours = iryna.threadsMaxMessagesPer24Hours),
+)
+
+@Serializable
+data class LocalSettings(
+    val schemaVersion: Int = 2,
+    val profiles: Map<String, RepostProfile> = defaultProfiles(),
+    val generation: Long = 0,
+    val stabilityWindowMinutes: Long = 20,
+    val topicTypeMapping: Map<String, String> = emptyMap(),
+    val topicNames: Map<String, String> = emptyMap(),
+    val uahPerUsd: Double = 45.0,
+    val usdPerEur: Double = 1.1,
+    val driveFileDelayMs: Long = 500,
+    val driveJobDelayMin: Long = 1,
+    val driveMaxAttempts: Int = 5,
+    val driveRetryBaseMs: Long = 60_000,
+    val maxCatalogPhotos: Int = 50,
     val serverPort: Int = 8383,
     val databasePath: String = "rieltor.db",
     val secretsPath: String = "secrets.json",
@@ -64,10 +85,11 @@ data class LocalSettings(
     val tikTokMode: String = "POST",
     val tikTokDailyLimitCooldownHours: Long = 8,
     val repostMaxPhotoCount: Int = 10,
-    val repostContactPhone: String = "066-372-71-02",
     val telegramListingBotMaxPhotoCount: Int = 100,
     val monitoredTelegramChats: List<MonitoredTelegramChat> = emptyList(),
 )
+
+class SettingsInUseException : IllegalStateException("settings.json is owned by another process")
 
 /** The process lock covers JSON state and workers sharing its database. */
 class JsonSettingsStore(val path: Path, defaults: LocalSettings = LocalSettings()) : AutoCloseable {
@@ -85,10 +107,18 @@ class JsonSettingsStore(val path: Path, defaults: LocalSettings = LocalSettings(
             StandardOpenOption.WRITE
         )
         try {
-            processLock = lockChannel.tryLock() ?: error("settings.json is owned by another process")
-            state = if (Files.exists(path)) json.decodeFromString(Files.readString(path)) else defaults
+            processLock = try { lockChannel.tryLock() } catch (_: java.nio.channels.OverlappingFileLockException) { null }
+                ?: throw SettingsInUseException()
+            val file = if (Files.exists(path)) json.parseToJsonElement(Files.readString(path)).jsonObject else null
+            val legacy = file != null && (file["schemaVersion"]?.jsonPrimitive?.int ?: 1) == 1
+            state = when {
+                file == null -> defaults
+                legacy -> json.decodeFromJsonElement<LocalSettings>(file).copy(schemaVersion = 2,
+                    profiles = defaultProfiles(json.decodeFromJsonElement<RepostProfile>(file)))
+                else -> json.decodeFromJsonElement(file)
+            }
             validate(state)
-            if (!Files.exists(path)) persist(state)
+            if (file == null || legacy) persist(state)
         } catch (error: Throwable) {
             lockChannel.close(); throw error
         }
@@ -110,53 +140,62 @@ class JsonSettingsStore(val path: Path, defaults: LocalSettings = LocalSettings(
     }
 
     @Synchronized
+    fun profile(id: String = IRYNA) = state.profiles.getValue(id)
+
+    fun updateProfile(id: String = IRYNA, change: (RepostProfile) -> RepostProfile) =
+        update { it.copy(profiles = it.profiles + (id to change(it.profiles.getValue(id)))) }
+
+    @Synchronized
     fun waitMillis(
-        now: Long, destination: RepostDestination = RepostDestination.TIKTOK,
+        now: Long, destination: RepostDestination = RepostDestination.TIKTOK, profileId: String = IRYNA,
     ): Long {
         check(!writeFailed) { "Settings storage unavailable" }
-        val max = if (destination == RepostDestination.TIKTOK) state.maxMessagesPer24Hours else state.threadsMaxMessagesPer24Hours
-        val interval = if (destination == RepostDestination.TIKTOK) state.minIntervalMs else 0
-        val reservations = reservations(destination)
+        val profile = profile(profileId)
+        val max = if (destination == RepostDestination.TIKTOK) profile.maxMessagesPer24Hours else profile.threadsMaxMessagesPer24Hours
+        val interval = if (destination == RepostDestination.TIKTOK) profile.minIntervalMs else 0
+        val reservations = reservations(destination, profileId)
         val active = reservations.filter { it.reservedAt > now - REPOST_WINDOW_MS }
         val quota = if (active.size >= max) active.sortedBy { it.reservedAt }[active.size - max].reservedAt + REPOST_WINDOW_MS else 0
         val spacing = (reservations.maxOfOrNull { it.reservedAt } ?: -interval) + interval
-        val blockedUntil = if (destination == RepostDestination.TIKTOK) state.blockedUntil else 0
+        val blockedUntil = if (destination == RepostDestination.TIKTOK) profile.blockedUntil else 0
         return (maxOf(blockedUntil, quota, spacing) - now).coerceAtLeast(0)
     }
 
     @Synchronized
     fun reserve(
         attemptId: String, listingId: Long, now: Long,
-        destination: RepostDestination = RepostDestination.TIKTOK,
+        destination: RepostDestination = RepostDestination.TIKTOK, profileId: String = IRYNA,
+        renew: Boolean = false,
     ): Long {
-        if (reservations(destination).any { it.attemptId == attemptId }) return 0
-        val wait = waitMillis(now, destination)
+        if (!renew && reservations(destination, profileId).any { it.attemptId == attemptId && it.reservedAt > now - REPOST_WINDOW_MS }) return 0
+        val wait = waitMillis(now, destination, profileId)
         if (wait > 0) return wait
         val reservation = SlotReservation(attemptId, listingId, now)
-        update {
+        updateProfile(profileId) {
             it.copy(
-                slotReservations = retainedReservations(it.slotReservations, now) +
+                slotReservations = retainedReservations(it.slotReservations, now).filterNot { r -> destination == RepostDestination.TIKTOK && r.attemptId == attemptId } +
                     if (destination == RepostDestination.TIKTOK) listOf(reservation) else emptyList(),
-                threadsSlotReservations = retainedReservations(it.threadsSlotReservations, now) +
+                threadsSlotReservations = retainedReservations(it.threadsSlotReservations, now).filterNot { r -> destination == RepostDestination.THREADS && r.attemptId == attemptId } +
                     if (destination == RepostDestination.THREADS) listOf(reservation) else emptyList(),
             )
         }
         return 0
     }
 
-    private fun reservations(destination: RepostDestination) = when (destination) {
-        RepostDestination.TIKTOK -> state.slotReservations
-        RepostDestination.THREADS -> state.threadsSlotReservations
+    private fun reservations(destination: RepostDestination, profileId: String) = when (destination) {
+        RepostDestination.TIKTOK -> profile(profileId).slotReservations
+        RepostDestination.THREADS -> profile(profileId).threadsSlotReservations
     }
 
     /** Called after local validation and publisher backpressure, immediately before sending. */
     @Synchronized
-    fun reserveCaption(attemptId: String, destination: RepostDestination): RepostCaptionSelection {
+    fun reserveCaption(attemptId: String, destination: RepostDestination, profileId: String = IRYNA): RepostCaptionSelection {
         check(!writeFailed) { "Settings storage unavailable" }
         require(attemptId.isNotBlank())
+        val profile = profile(profileId)
         val rotation = when (destination) {
-            RepostDestination.TIKTOK -> state.tiktokCaptionRotation
-            RepostDestination.THREADS -> state.threadsCaptionRotation
+            RepostDestination.TIKTOK -> profile.tiktokCaptionRotation
+            RepostDestination.THREADS -> profile.threadsCaptionRotation
         }
         if (rotation.lastAttemptId == attemptId) {
             return RepostCaptionSelection(rotation.lastStyle, rotation.lastConversationalVariant, rotation.lastBalancedVariant)
@@ -171,7 +210,7 @@ class JsonSettingsStore(val path: Path, defaults: LocalSettings = LocalSettings(
             nextBalancedVariant = balancedVariant?.next() ?: rotation.nextBalancedVariant,
             lastBalancedVariant = balancedVariant,
         )
-        update {
+        updateProfile(profileId) {
             when (destination) {
                 RepostDestination.TIKTOK -> it.copy(tiktokCaptionRotation = next)
                 RepostDestination.THREADS -> it.copy(threadsCaptionRotation = next)
@@ -188,9 +227,12 @@ class JsonSettingsStore(val path: Path, defaults: LocalSettings = LocalSettings(
 
     private fun validate(value: LocalSettings) {
         require(value.uahPerUsd.isFinite() && value.uahPerUsd > 0 && value.usdPerEur.isFinite() && value.usdPerEur > 0)
-        require(value.schemaVersion == 1 && value.stabilityWindowMinutes >= 20)
-        require(value.minIntervalMs >= 0 && value.maxMessagesPer24Hours > 0)
-        require(value.threadsMaxMessagesPer24Hours > 0)
+        require(value.schemaVersion == 2 && value.stabilityWindowMinutes >= 20)
+        require(value.profiles.keys == setOf(IRYNA, KATERYNA))
+        value.profiles.values.forEach {
+            require(it.name.isNotBlank() && it.repostContactPhone.isNotBlank())
+            require(it.minIntervalMs >= 0 && it.maxMessagesPer24Hours > 0 && it.threadsMaxMessagesPer24Hours > 0)
+        }
         require(value.driveMaxAttempts > 0 && value.driveRetryBaseMs > 0 && value.maxCatalogPhotos in 1..1000)
         require(value.driveFileDelayMs >= 0 && value.driveJobDelayMin >= 0)
         require(value.serverPort in 1..65535)

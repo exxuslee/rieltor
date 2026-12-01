@@ -15,8 +15,8 @@ import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermission
 
 @Database(
-    entities = [IncomingEntity::class, AdEntity::class, StatisticsEvent::class],
-    version = 39,
+    entities = [IncomingEntity::class, AdEntity::class, StatisticsEvent::class, RepostAssignment::class, RepostAlias::class, RepostTurn::class],
+    version = 40,
     exportSchema = true,
 )
 internal abstract class RieltorDatabase : RoomDatabase() {
@@ -27,6 +27,7 @@ internal abstract class RieltorDatabase : RoomDatabase() {
 // Migrations up to 22 intentionally keep the historical table name `incoming_telegram_messages`:
 // it is what the schema was called at those versions. The table becomes `incomeTab` in 22 -> 23.
 private fun migrations(stabilityMs: Long) = arrayOf(
+    RepostQueueMigration,
     object : Migration(38, 39) {
         override fun migrate(connection: SQLiteConnection) {
             val prepare = com.rieltor.domain.usecase.PrepareCatalogListingUseCase()
@@ -62,6 +63,26 @@ private fun migrations(stabilityMs: Long) = arrayOf(
                         (SELECT ${old}Status FROM repostAttemptsTab WHERE id=adsTab.id),
                         (SELECT ${old}Status FROM repostTab WHERE id=adsTab.id), 'PENDING')
                 """.trimIndent())
+                // A later dispatch status may coexist with an older successful receipt.
+                // Preserve both historical tables before version 36 drops them.
+                val kind = old.uppercase()
+                for (table in listOf("repostTab", "repostAttemptsTab")) {
+                    connection.execSQL("""INSERT OR IGNORE INTO statisticsEvents
+                        (kind,sourceKey,chatId,messageId,listingId,adId,occurredAt,messageThreadId)
+                        SELECT '$kind',a.adId,a.chatId,a.messageId,a.id,a.adId,
+                            COALESCE(r.${old}RepostedAt,(SELECT MIN(json_extract(value,'$.updatedAt'))
+                                FROM json_each(r.${old}State,'$.attempts')
+                                WHERE json_extract(value,'$.status') IN ('DELIVERED_DRAFT','PUBLISHED'))),a.messageThreadId
+                        FROM adsTab a JOIN $table r ON r.id=a.id
+                        WHERE r.${old}RepostedAt IS NOT NULL OR r.${old}Status IN ('PUBLISHED','DELIVERED_DRAFT')
+                          OR EXISTS(SELECT 1 FROM json_each(r.${old}State,'$.attempts')
+                                    WHERE json_extract(value,'$.status') IN ('PUBLISHED','DELIVERED_DRAFT'))""")
+                    connection.execSQL("""UPDATE adsTab SET $column='UNKNOWN'
+                        WHERE $column IN ('PENDING','PREPARED','FAILED') AND EXISTS (
+                            SELECT 1 FROM $table r,json_each(r.${old}State,'$.attempts') j
+                            WHERE r.id=adsTab.id AND (json_extract(j.value,'$.publishId') IS NOT NULL OR
+                                json_extract(j.value,'$.status') IN ('SENDING','UNKNOWN','AWAITING_CONFIRMATION')))""")
+                }
             }
             connection.execSQL("DROP TABLE repostAttemptsTab")
             connection.execSQL("DROP TABLE repostTab")
@@ -322,6 +343,7 @@ class RoomDatabaseStore(
     ),
     private val ownsSettings: Boolean = true
 ) : AutoCloseable {
+    internal val dispatchSession = java.util.UUID.randomUUID().toString()
     internal val room: RieltorDatabase
 
     init {
@@ -337,12 +359,13 @@ class RoomDatabaseStore(
                 override fun onOpen(connection: SQLiteConnection) {
                     connection.execSQL("PRAGMA busy_timeout=5000")
                     connection.execSQL("PRAGMA secure_delete=ON")
+
                 }
             })
             .build()
 
         // Force opening and schema validation before the store becomes injectable.
-        blocking { it.catalogDao().count() }
+        blocking { it.catalogDao().restoreInterruptedTurns(dispatchSession) }
         restrictFilePermissions(path)
     }
 

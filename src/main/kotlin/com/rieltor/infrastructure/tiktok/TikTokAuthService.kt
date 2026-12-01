@@ -43,9 +43,15 @@ class TikTokAuthService(
         ).also(tokens::save)
     }
 
-    suspend fun validAccessToken(): String {
-        val current = tokens.latest()
+    fun accountId(): String? {
+        val now = Instant.now().epochSecond
+        return tokens.load()?.takeIf { now < it.accessTokenExpiresAt - 60 || now < it.refreshTokenExpiresAt }?.openId
+    }
+
+    suspend fun validAccessToken(expectedAccount: String? = null): String {
+        val current = tokens.load()
             ?: throw TikTokAuthException("TikTok account is not connected. Open /auth/tiktok/login first.")
+        check(expectedAccount == null || current.openId == expectedAccount) { "Binding changed" }
         if (Instant.now().epochSecond < current.accessTokenExpiresAt - 60) return current.accessToken
         if (Instant.now().epochSecond >= current.refreshTokenExpiresAt) {
             throw TikTokAuthException("TikTok refresh token expired. Reconnect the account.")
@@ -57,7 +63,7 @@ class TikTokAuthService(
                 append("grant_type", "refresh_token")
                 append("refresh_token", current.refreshToken)
             }
-        ).also(tokens::save).accessToken
+        ).also { tokens.refresh(current, it) }.accessToken
     }
 
     private suspend fun requestTokens(parameters: Parameters): StoredTokens {

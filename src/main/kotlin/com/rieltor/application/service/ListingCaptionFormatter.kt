@@ -24,18 +24,17 @@ class ListingCaptionFormatter {
             governmentPrograms?.let { add("🏦 $it") }
             listing.registration?.let { add("📄 $it") }
             add("")
-            add("🤙 ${listing.phone} $PUBLIC_CONTACT_NAME")
+            add("🤙 ${listing.phone} ${listing.contactName}")
             add("")
             add(listing.hashtags.joinToString(" "))
         }.joinToString("\n")
     }
 
     fun photoOverlay(listing: ListingMessage?): MediaTextOverlay? = listing?.let {
-        MediaTextOverlay(it.title, it.price, "${it.phone} $PUBLIC_CONTACT_NAME")
+        MediaTextOverlay(it.title, it.price, "${it.phone} ${it.contactName}")
     }
 
     private companion object {
-        const val PUBLIC_CONTACT_NAME = "Ірина"
         const val TITLE_PREFIX = "🏠 "
         const val ITEM_PREFIX = "• "
     }

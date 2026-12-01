@@ -22,7 +22,8 @@ fun Application.configureRouting() {
         systemRoutes(com.rieltor.application.service.StatisticsService(get()))
         verificationRoutes(verificationFiles)
         mediaRoutes(mediaStorage)
-        oauthRoutes(oauth)
+        oauthRoutes(oauth, get())
+        manualRepostRoute(oauth, get(), get())
         landingLeadRoutes(landingLeads)
         catalogRoutes(catalog)
     }

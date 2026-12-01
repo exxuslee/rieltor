@@ -48,7 +48,7 @@
             text-transform: uppercase;
         }
 
-        .connect-card h2 {
+        .connect-card h3 {
             margin: 0 0 14px;
             font-size: clamp(1.6rem, 3vw, 2.15rem);
         }
@@ -117,6 +117,8 @@
                 padding: 28px 22px;
             }
         }
+        .connect-result { color: var(--text); font-weight: 600; }
+        .connect-card { scroll-margin-top: 6rem; }
     </style>
 </head>
 <body class="connect-page">
@@ -127,66 +129,116 @@
             <p class="eyebrow">Вебзастосунок Rieltor</p>
             <h1>Налаштувати автопублікацію</h1>
             <p><a class="btn" href="statistics.html">Статистика каналів і репостів →</a></p>
-            <p>Rieltor отримує фотографії з Google Drive, а потім незалежно надсилає готові публікації у TikTok і Threads.</p>
+            <p>Rieltor отримує фотографії з Google Drive, а кожне оголошення публікує один рієлтор у TikTok або Threads.</p>
         </div>
     </section>
 
-    <section class="section">
-        <div class="container connect-grid">
-            <article class="connect-card">
-                <p class="connect-service">Джерело фотографій</p>
-                <h2>Google Drive</h2>
-                <p>Сервіс знаходить посилання на папки у повідомленнях Telegram і додає фотографії до публікації.</p>
+    <section class="section" aria-labelledby="iryna-title">
+        <div class="container">
+            <h2 id="iryna-title">Ірина</h2>
+            <div class="connect-grid">
+                <article class="connect-card" id="iryna-google">
+                    <p class="connect-service">Джерело фотографій</p>
+                    <h3>Google Drive</h3>
+                    <p>Сервіс знаходить посилання на папки у повідомленнях Telegram і додає фотографії до публікації.</p>
 
-                <ul class="connect-scopes">
-                    <li>Доступ до файлів лише для читання</li>
-                    <li>Без видалення або зміни фотографій</li>
-                    <li>Автоматичне оновлення доступу</li>
-                </ul>
+                    <ul class="connect-scopes">
+                        <li>Доступ до файлів лише для читання</li>
+                        <li>Без видалення або зміни фотографій</li>
+                        <li>Автоматичне оновлення доступу</li>
+                    </ul>
 
-                <div class="connect-action">
-                    <a class="btn" href="https://api.rieltor.dpdns.org/auth/google/login">Увійти через Google</a>
-                    <p class="connect-status">Використайте акаунт, який має доступ до папок із фотографіями.</p>
-                </div>
-            </article>
+                    <div class="connect-action">
+                        <a class="btn" href="https://api.rieltor.dpdns.org/auth/google/login?profile=iryna" aria-label="Увійти через Google — Ірина">Увійти через Google</a>
+                        <p class="connect-status">Використайте акаунт, який має доступ до папок із фотографіями.</p>
+                        <p class="connect-result" role="status" tabindex="-1" hidden></p>
+                    </div>
+                </article>
 
-            <article class="connect-card">
-                <p class="connect-service">Публікація контенту</p>
-                <h2>TikTok</h2>
-                <p>Сервіс надсилає підготовлені фотографії та опис у робочий TikTok-акаунт.</p>
+                <article class="connect-card" id="iryna-tiktok">
+                    <p class="connect-service">Публікація контенту</p>
+                    <h3>TikTok</h3>
+                    <p>Сервіс надсилає підготовлені фотографії та опис у робочий TikTok-акаунт.</p>
 
-                <ul class="connect-scopes">
-                    <li>Базова інформація профілю</li>
-                    <li>Публікація фотопостів</li>
-                    <li>Передача опису та хештегів</li>
-                </ul>
+                    <ul class="connect-scopes">
+                        <li>Базова інформація профілю</li>
+                        <li>Публікація фотопостів</li>
+                        <li>Передача опису та хештегів</li>
+                    </ul>
 
-                <div class="connect-action">
-                    <a class="btn" href="https://api.rieltor.dpdns.org/auth/tiktok/login">Увійти через TikTok</a>
-                    <p class="connect-status">Використайте робочий акаунт, у якому мають з’являтися публікації.</p>
-                </div>
-            </article>
+                    <div class="connect-action">
+                        <a class="btn" href="https://api.rieltor.dpdns.org/auth/tiktok/login?profile=iryna" aria-label="Увійти через TikTok — Ірина">Увійти через TikTok</a>
+                        <p class="connect-status">Використайте робочий акаунт, у якому мають з’являтися публікації.</p>
+                        <p class="connect-result" role="status" tabindex="-1" hidden></p>
+                    </div>
+                </article>
 
-            <article class="connect-card">
-                <p class="connect-service">Публікація контенту</p>
-                <h2>Threads</h2>
-                <p>Сервіс незалежно публікує підготовлений опис і фотографії як допис або карусель у Threads.</p>
+                <article class="connect-card" id="iryna-threads">
+                    <p class="connect-service">Публікація контенту</p>
+                    <h3>Threads</h3>
+                    <p>Сервіс публікує підготовлений опис і фотографії як допис або карусель у Threads.</p>
 
-                <ul class="connect-scopes">
-                    <li>Базова інформація профілю</li>
-                    <li>Публікація дописів і каруселей</li>
-                    <li>До 20 фотографій в одному дописі</li>
-                </ul>
+                    <ul class="connect-scopes">
+                        <li>Базова інформація профілю</li>
+                        <li>Публікація дописів і каруселей</li>
+                        <li>До 20 фотографій в одному дописі</li>
+                    </ul>
 
-                <div class="connect-action">
-                    <a class="btn" href="https://api.rieltor.dpdns.org/auth/threads/login">Увійти через Threads</a>
-                    <p class="connect-status">Помилка Threads не зупиняє публікацію в TikTok, і навпаки.</p>
-                </div>
-            </article>
+                    <div class="connect-action">
+                        <a class="btn" href="https://api.rieltor.dpdns.org/auth/threads/login?profile=iryna" aria-label="Увійти через Threads — Ірина">Увійти через Threads</a>
+                        <p class="connect-status">Помилка Threads не зупиняє публікацію в TikTok, і навпаки.</p>
+                        <p class="connect-result" role="status" tabindex="-1" hidden></p>
+                    </div>
+                </article>
+            </div>
+        </div>
+    </section>
+
+    <section class="section" aria-labelledby="kateryna-title">
+        <div class="container">
+            <h2 id="kateryna-title">Катерина</h2>
+            <div class="connect-grid">
+                <article class="connect-card" id="kateryna-tiktok">
+                    <p class="connect-service">Публікація контенту</p>
+                    <h3>TikTok</h3>
+                    <p>Сервіс надсилає підготовлені фотографії та опис у робочий TikTok-акаунт.</p>
+
+                    <ul class="connect-scopes">
+                        <li>Базова інформація профілю</li>
+                        <li>Публікація фотопостів</li>
+                        <li>Передача опису та хештегів</li>
+                    </ul>
+
+                    <div class="connect-action">
+                        <a class="btn" href="https://api.rieltor.dpdns.org/auth/tiktok/login?profile=kateryna" aria-label="Увійти через TikTok — Катерина">Увійти через TikTok</a>
+                        <p class="connect-status">Використайте робочий акаунт, у якому мають з’являтися публікації.</p>
+                        <p class="connect-result" role="status" tabindex="-1" hidden></p>
+                    </div>
+                </article>
+
+                <article class="connect-card" id="kateryna-threads">
+                    <p class="connect-service">Публікація контенту</p>
+                    <h3>Threads</h3>
+                    <p>Сервіс публікує підготовлений опис і фотографії як допис або карусель у Threads.</p>
+
+                    <ul class="connect-scopes">
+                        <li>Базова інформація профілю</li>
+                        <li>Публікація дописів і каруселей</li>
+                        <li>До 20 фотографій в одному дописі</li>
+                    </ul>
+
+                    <div class="connect-action">
+                        <a class="btn" href="https://api.rieltor.dpdns.org/auth/threads/login?profile=kateryna" aria-label="Увійти через Threads — Катерина">Увійти через Threads</a>
+                        <p class="connect-status">Помилка Threads не зупиняє публікацію в TikTok, і навпаки.</p>
+                        <p class="connect-result" role="status" tabindex="-1" hidden></p>
+                    </div>
+                </article>
+            </div>
         </div>
     </section>
 </main>
 <site-footer></site-footer>
 <script src="js/components.js?v=6"></script>
+<script src="js/connect.js"></script>
 </body>
 </html>

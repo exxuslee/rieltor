@@ -27,26 +27,27 @@ class CatalogPhotoPublicationTest {
     @Test fun `publishes ordered album once and respects destination photo limits`() = runBlocking {
         withListing { repo, id, worker, calls ->
             worker.runOnce()
-            assertEquals(listOf(RepostDestination.TIKTOK, RepostDestination.THREADS), calls.map { it.first })
-            assertEquals(listOf(2, 3), calls.map { it.second.size })
-            assertEquals(calls[1].second.take(2), calls[0].second)
+            assertEquals(listOf(RepostDestination.TIKTOK), calls.map { it.first })
+            assertEquals(listOf(2), calls.map { it.second.size })
+            assertTrue(calls.single().second[0].endsWith("1.jpg"))
+            assertTrue(calls.single().second[1].endsWith("2.jpg"))
             assertTrue(calls.all { it.third.contains("Listing") && it.third.contains("test-contact") })
             assertEquals("PUBLISHED", repo.listing(id)?.repostTikTok)
-            assertEquals("PUBLISHED", repo.listing(id)?.repostThreads)
+            assertEquals("PENDING", repo.listing(id)?.repostThreads)
             worker.runOnce()
-            assertEquals(2, calls.size)
+            assertEquals(1, calls.size)
         }
     }
 
-    @Test fun `first destination failure does not cancel second or retry uncertain send`() = runBlocking {
+    @Test fun `uncertain send blocks the listing on both destinations`() = runBlocking {
         withListing(failFirst = true) { repo, id, worker, calls ->
             worker.runOnce()
-            assertEquals(listOf(RepostDestination.TIKTOK, RepostDestination.THREADS), calls.map { it.first })
+            assertEquals(listOf(RepostDestination.TIKTOK), calls.map { it.first })
             val repost = assertNotNull(repo.listing(id))
             assertEquals(RepostStatus.Unknown, RepostStatus.fromCode(repost.repostTikTok))
-            assertEquals(RepostStatus.Published, RepostStatus.fromCode(repost.repostThreads))
+            assertEquals(RepostStatus.Pending, RepostStatus.fromCode(repost.repostThreads))
             worker.runOnce()
-            assertEquals(2, calls.size)
+            assertEquals(1, calls.size)
         }
     }
 
@@ -64,7 +65,7 @@ class CatalogPhotoPublicationTest {
     ) {
         val directory = Files.createTempDirectory("catalog-publication")
         RoomDatabaseStore(directory.resolve("test.db")).use { db ->
-            db.settings.update { it.copy(minIntervalMs = 0, tiktokEnabled = !disabled,
+            db.settings.updateProfile { it.copy(minIntervalMs = 0, tiktokEnabled = !disabled,
                 threadsEnabled = !disabled, repostContactPhone = "test-contact") }
             val repo = CatalogRepository(db)
             val media = LocalPublicMediaStorage(directory.resolve("media"), "https://media.example")
@@ -104,8 +105,8 @@ class CatalogPhotoPublicationTest {
             RepostWorker(repo, db.settings, publishers, media) { 5000L }.use { worker ->
                 test(repo, id, worker, calls)
                 assertEquals(if (disabled || blockOnWait) 0 else 1, maximumActive)
-                assertEquals(if (disabled) 0 else 1, db.settings.snapshot().slotReservations.size)
-                assertEquals(if (disabled || blockOnWait) 0 else 1, db.settings.snapshot().threadsSlotReservations.size)
+                assertEquals(if (disabled) 0 else 1, db.settings.profile().slotReservations.size)
+                assertEquals(0, db.settings.profile().threadsSlotReservations.size)
             }
         }
     }

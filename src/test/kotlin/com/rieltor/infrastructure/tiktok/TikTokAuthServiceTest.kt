@@ -43,7 +43,7 @@ class TikTokAuthServiceTest {
         val service = service(engine, repository)
 
         service.exchangeCodeForTokens("authorization-code")
-        assertEquals("open", repository.latest()?.openId)
+        assertEquals("open", repository.load()?.openId)
     }
 
     @Test
@@ -88,6 +88,6 @@ class TikTokAuthServiceTest {
             this.tokens = tokens
         }
         override fun find(openId: String): StoredTokens? = tokens?.takeIf { it.openId == openId }
-        override fun latest(): StoredTokens? = tokens
+        override fun load(): StoredTokens? = tokens
     }
 }

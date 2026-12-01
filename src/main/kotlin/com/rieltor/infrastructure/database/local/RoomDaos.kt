@@ -1,10 +1,7 @@
 package com.rieltor.infrastructure.database.local
 
 import androidx.room.*
-import com.rieltor.infrastructure.database.model.AdEntity
-import com.rieltor.infrastructure.database.model.CatalogListingRow
-import com.rieltor.infrastructure.database.model.IncomingEntity
-import com.rieltor.infrastructure.database.model.StatisticsEvent
+import com.rieltor.infrastructure.database.model.*
 
 @Dao
 internal interface CatalogDao {
@@ -35,17 +32,82 @@ internal interface CatalogDao {
     @Query("SELECT * FROM adsTab ORDER BY timestamp DESC, id DESC")
     suspend fun listings(): List<AdEntity>
 
-    @Query(
-        """
-        SELECT * FROM adsTab
-        WHERE chatId=:chatId AND status='ACTIVE' AND repeats=0
-            AND NOT EXISTS (SELECT 1 FROM incomeTab i
-                WHERE i.chatId=adsTab.chatId AND i.messageId IS adsTab.messageId AND i.isAllowRepost=0)
-            AND ((:tiktok AND repostTikTok='PENDING') OR (:threads AND repostThreads='PENDING'))
-        ORDER BY timestamp DESC, id DESC LIMIT 1
-    """
-    )
-    suspend fun nextRepost(tiktok: Boolean, threads: Boolean, chatId: Long): AdEntity?
+    @Query("""
+        SELECT a.* FROM adsTab a
+        LEFT JOIN repostAliases alias ON alias.alias='ad:' || a.adId
+        LEFT JOIN repostAssignments job ON job.identity=alias.identity
+        WHERE a.chatId=:chatId AND a.status='ACTIVE' AND a.repeats=0 AND a.timestamp >= :since
+          AND (:since=0 OR NOT EXISTS (SELECT 1 FROM repostAliases earlier
+              WHERE earlier.identity=alias.identity AND earlier.firstSeen < :since))
+          AND (:id IS NULL OR a.id=:id)
+          AND NOT EXISTS (SELECT 1 FROM repostAssignments busy
+              WHERE busy.profile=:profile AND busy.destination=:destination AND busy.owner=:owner
+                AND busy.status IN ('SENDING','PREPARED'))
+          AND NOT EXISTS (SELECT 1 FROM incomeTab i WHERE i.chatId=a.chatId AND i.messageId IS a.messageId AND i.isAllowRepost=0)
+          AND (job.identity IS NULL OR (job.profile=:profile AND job.destination=:destination AND job.account=:account
+              AND (job.owner IS NULL OR job.owner != :owner) AND job.status IN ('PREPARED','FAILED')))
+        ORDER BY CASE WHEN job.status='FAILED' THEN 1 ELSE 0 END, a.timestamp DESC, a.id DESC LIMIT 1
+    """)
+    suspend fun candidate(chatId: Long, profile: String, destination: String, account: String, since: Long, id: Long?, owner: String): AdEntity?
+
+    @Query("SELECT identity FROM repostAliases WHERE alias=:alias")
+    suspend fun identity(alias: String): String?
+    @Query("SELECT MIN(firstSeen) FROM repostAliases WHERE identity=:first OR identity=:second")
+    suspend fun firstSeen(first: String, second: String): Long?
+    @Upsert suspend fun alias(row: RepostAlias)
+    @Query("UPDATE repostAliases SET identity=:to WHERE identity=:from")
+    suspend fun merge(from: String, to: String)
+    @Query("SELECT * FROM repostAssignments WHERE identity=:identity")
+    suspend fun assignment(identity: String): RepostAssignment?
+    @Query("SELECT * FROM repostAssignments WHERE attempt=:attempt")
+    suspend fun attempt(attempt: String): RepostAssignment?
+    @Upsert suspend fun assign(row: RepostAssignment)
+    @Query("DELETE FROM repostAssignments WHERE identity=:identity")
+    suspend fun removeAssignment(identity: String)
+    @Query("SELECT preferred FROM repostTurns WHERE scope=:scope")
+    suspend fun preferred(scope: String): String?
+    @Query("""UPDATE repostTurns SET preferred=COALESCE(previous,preferred),previous=NULL,attempt=NULL
+        WHERE attempt IN (SELECT attempt FROM repostAssignments WHERE status='PREPARED' AND owner != :session)""")
+    suspend fun restoreInterruptedTurns(session: String)
+    @Upsert suspend fun turn(row: RepostTurn)
+    @Query("UPDATE repostTurns SET preferred=COALESCE(previous,preferred),previous=NULL,attempt=NULL WHERE attempt=:attempt")
+    suspend fun restoreTurn(attempt: String)
+    @Query("UPDATE repostTurns SET previous=NULL,attempt=NULL WHERE attempt=:attempt")
+    suspend fun confirmTurn(attempt: String)
+
+    suspend fun link(row: AdEntity): String {
+        val ad = "ad:${row.adId}"
+        val message = row.messageId?.let { "msg:${row.chatId}:$it" }
+        val left = identity(ad) ?: ad
+        val right = message?.let { identity(it) } ?: left
+        val created = row.messageId?.let { source(row.chatId, it)?.sourceCreatedAt } ?: row.timestamp
+        val earliest = minOf(created, firstSeen(left, right) ?: created)
+        val keep = if (left == right) left else {
+            val leftJob = assignment(left)
+            val rightJob = assignment(right)
+            val primary = if (priority(rightJob) > priority(leftJob)) right else left
+            val other = if (primary == left) right else left
+            removeAssignment(other)
+            if (priority(leftJob) == 2 && priority(rightJob) == 2) {
+                // Both requests may already be in flight. A rejection of either one cannot reopen the merged object.
+                val kept = checkNotNull(if (primary == left) leftJob else rightJob)
+                assign(kept.copy(status = "UNKNOWN", owner = null))
+            }
+            merge(other, primary)
+            primary
+        }
+        alias(RepostAlias(ad, keep, earliest))
+        message?.let { alias(RepostAlias(it, keep, earliest)) }
+        return keep
+    }
+
+    /** Keep the strongest delivery evidence when a source edit joins catalog identities. */
+    private fun priority(job: RepostAssignment?) = when (job?.status) {
+        "PUBLISHED", "DELIVERED_DRAFT" -> 3
+        "SENDING", "UNKNOWN" -> 2
+        null -> 0
+        else -> 1
+    }
 
     @Query("UPDATE adsTab SET repostTikTok=:status WHERE id=:id")
     suspend fun updateTikTok(id: Long, status: String)
@@ -78,6 +140,8 @@ internal interface CatalogDao {
     @Transaction
     suspend fun saveListing(row: AdEntity): Long {
         val previous = if (row.id > 0) listing(row.id) else null
+        previous?.let { link(it) }
+        link(row)
         val preserved = row.copy(
             repostTikTok = previous?.repostTikTok ?: row.repostTikTok,
             repostThreads = previous?.repostThreads ?: row.repostThreads,

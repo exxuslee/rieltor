@@ -1,5 +1,6 @@
 package com.rieltor.application.orchestration
 
+import com.rieltor.infrastructure.database.*
 import com.rieltor.domain.model.ListingStatus
 import com.rieltor.domain.model.RepostDestination
 import com.rieltor.domain.model.RepostStatus
@@ -15,12 +16,12 @@ class CatalogRepostQueueTest {
         RoomDatabaseStore(Files.createTempDirectory("repost-repeat-claim").resolve("test.db")).use { db ->
             val repo = CatalogRepository(db)
             val id = repo.save(listing(1))
-            val selected = assertNotNull(repo.nextRepost(true, true))
+            val selected = assertNotNull(db.nextCandidate(true, true))
             repo.save(selected.copy(repeats = 1))
             for (destination in RepostDestination.entries) {
-                assertFalse(repo.beginRepost(id, destination))
+                assertFalse(repo.claimForTest(id, destination) != null)
             }
-            assertNull(repo.nextRepost(true, true))
+            assertNull(db.nextCandidate(true, true))
             assertEquals("PENDING", repo.listing(id)?.repostTikTok)
             assertEquals("PENDING", repo.listing(id)?.repostThreads)
         }
@@ -32,15 +33,15 @@ class CatalogRepostQueueTest {
             val repo = CatalogRepository(db)
             for (n in 1L..3L) repo.save(listing(n))
             repo.save(listing(4).copy(status = ListingStatus.Hidden))
-            assertEquals(3L, repo.nextRepost(true, false)?.messageId)
+            assertEquals(3L, db.nextCandidate(true, false)?.messageId)
         }
         RoomDatabaseStore(path).use { db ->
             val repo = CatalogRepository(db)
-            val newest = assertNotNull(repo.nextRepost(true, false))
-            kotlin.test.assertTrue(repo.beginRepost(newest.id, RepostDestination.TIKTOK))
-            repo.finishRepost(newest.id, RepostDestination.TIKTOK, RepostStatus.Published, 1001)
-            assertEquals(2L, repo.nextRepost(true, false)?.messageId)
-            assertEquals(3L, repo.nextRepost(false, true)?.messageId)
+            val newest = assertNotNull(db.nextCandidate(true, false))
+            val claim = requireNotNull(repo.claimForTest(newest.id, RepostDestination.TIKTOK))
+            repo.finish(claim, RepostStatus.Published, 1001)
+            assertEquals(2L, db.nextCandidate(true, false)?.messageId)
+            assertEquals(2L, db.nextCandidate(false, true)?.messageId)
         }
     }
 
@@ -49,7 +50,7 @@ class CatalogRepostQueueTest {
         RoomDatabaseStore(path).use { db ->
             val repo = CatalogRepository(db)
             val id = repo.save(listing(1))
-            kotlin.test.assertTrue(repo.beginRepost(id, RepostDestination.TIKTOK))
+            kotlin.test.assertTrue(repo.claimForTest(id, RepostDestination.TIKTOK) != null)
         }
         RoomDatabaseStore(path).use { db ->
             val repo = CatalogRepository(db)
@@ -57,8 +58,8 @@ class CatalogRepostQueueTest {
             val id = repo.listings().single().id
             assertEquals("SENDING", repo.listing(id)?.repostTikTok)
             assertEquals("PENDING", repo.listing(id)?.repostThreads)
-            assertNull(repo.nextRepost(true, false))
-            assertNotNull(repo.nextRepost(false, true))
+            assertNull(db.nextCandidate(true, false))
+            assertNull(db.nextCandidate(false, true))
         }
     }
 

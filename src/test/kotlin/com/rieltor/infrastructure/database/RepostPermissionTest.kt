@@ -32,14 +32,13 @@ class RepostPermissionTest {
             assertFalse(assertNotNull(repo.source(REPOST_SOURCE_CHAT_ID, 1)).isAllowRepost)
             val blocked = repo.save(listing())
             val allowed = repo.save(listing(messageId = 2))
-            assertEquals(allowed, repo.nextRepost(true, true)?.id)
-            assertFalse(repo.beginRepost(blocked, RepostDestination.TIKTOK))
-            assertFalse(repo.beginRepost(blocked, RepostDestination.TIKTOK, manual = true))
+            assertEquals(allowed, db.nextCandidate(true, true)?.id)
+            assertFalse(repo.claimForTest(blocked, RepostDestination.TIKTOK) != null)
             assertEquals("PENDING", repo.listing(blocked)?.repostTikTok)
             repo.receive(source("Продам квартиру", 400), 400, 0)
             assertTrue(assertNotNull(repo.source(REPOST_SOURCE_CHAT_ID, 1)).isAllowRepost)
             repo.save(assertNotNull(repo.listing(blocked)).copy(status = ListingStatus.Active))
-            assertTrue(repo.beginRepost(blocked, RepostDestination.THREADS, manual = true))
+            assertTrue(repo.claimForTest(blocked, RepostDestination.THREADS) != null)
         }
     }
 
@@ -51,14 +50,13 @@ class RepostPermissionTest {
             val allowedWithOldText = repo.save(listing("Квартира — БЕЗ РЕКЛАМИ", 2))
             val incoming = assertNotNull(repo.source(REPOST_SOURCE_CHAT_ID, 2))
             db.blocking { it.catalogDao().saveSource(incoming.copy(isAllowRepost = false)) }
-            assertEquals(allowed, repo.nextRepost(true, false)?.id)
+            assertEquals(allowed, db.nextCandidate(true, false)?.id)
             assertFalse(repo.isAllowRepost(allowedWithOldText))
-            assertFalse(repo.beginRepost(allowedWithOldText, RepostDestination.TIKTOK))
-            assertFalse(repo.beginRepost(allowedWithOldText, RepostDestination.TIKTOK, manual = true))
+            assertFalse(repo.claimForTest(allowedWithOldText, RepostDestination.TIKTOK) != null)
             db.blocking { it.catalogDao().saveSource(incoming.copy(isAllowRepost = true)) }
-            assertEquals(allowedWithOldText, repo.nextRepost(true, false)?.id)
+            assertEquals(allowedWithOldText, db.nextCandidate(true, false)?.id)
             assertTrue(repo.isAllowRepost(allowedWithOldText))
-            assertTrue(repo.beginRepost(allowedWithOldText, RepostDestination.TIKTOK, manual = true))
+            assertTrue(repo.claimForTest(allowedWithOldText, RepostDestination.TIKTOK) != null)
         }
     }
 

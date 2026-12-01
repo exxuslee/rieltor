@@ -65,7 +65,7 @@ class AdIdentityTest {
             }
             publish(1)
             val old = repo.listings().single()
-            repo.finishRepost(old.id, com.rieltor.domain.model.RepostDestination.TIKTOK, com.rieltor.domain.model.RepostStatus.Published, 1234)
+            db.blocking { it.catalogDao().updateTikTok(old.id, "PUBLISHED") }
             publish(2, chat = -200, area = "40.0")
             assertEquals(old.id, repo.listings().single().id)
             assertEquals("PUBLISHED", repo.listings().single().repostTikTok)

@@ -68,6 +68,7 @@ data class ListingMessage(
     val registration: String?,
     val hashtags: List<String>,
     val phone: String,
+    val contactName: String = "Ірина",
 )
 
 data class StoredMedia(

@@ -42,7 +42,7 @@ class ThreadsPhotoPublisherTest {
             StoredThreadsTokens("user-1", "access", Instant.now().epochSecond + 2_000_000)
         )
         val auth = ThreadsAuthService(client, settings(), repository, json)
-        val publisher = ThreadsPhotoPublisher(client, auth, json, statusPollDelayMillis = 0)
+        val publisher = ThreadsPhotoPublisher(client, auth, json, statusPollDelayMillis = 0, includeCatalogLink = { true })
 
         val caption = "Опис квартири\n\n#нерухомість #квартира #рієлтор"
         val receipt = publisher.publish(
@@ -61,7 +61,7 @@ class ThreadsPhotoPublisherTest {
     }
 
     @Test
-    fun `single photo preserves caption and adds catalog link on every publish when it fits`() = runBlocking {
+    fun `single photo preserves caption and preserves selected catalog link when it fits`() = runBlocking {
         var createdParameters = emptyMap<String, String>()
         val engine = MockEngine { request ->
             when {
@@ -81,7 +81,7 @@ class ThreadsPhotoPublisherTest {
             json,
         )
 
-        val publisher = ThreadsPhotoPublisher(client, auth, json, statusPollDelayMillis = 0)
+        val publisher = ThreadsPhotoPublisher(client, auth, json, statusPollDelayMillis = 0, includeCatalogLink = { true })
         val link = "https://rieltor.dpdns.org/catalog"
         val fittingBody = "а".repeat(500 - link.length - 2)
         val longestDescription = "а".repeat(500)

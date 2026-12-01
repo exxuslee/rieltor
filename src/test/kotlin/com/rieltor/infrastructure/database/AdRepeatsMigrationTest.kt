@@ -42,6 +42,7 @@ class AdRepeatsMigrationTest {
         RoomDatabaseStore(path).use(seed)
         BundledSQLiteDriver().open(path.toString()).use {
             if (version == 36) it.execSQL("ALTER TABLE adsTab DROP COLUMN repeats")
+            it.restoreV39Tables()
             it.execSQL("PRAGMA user_version=$version")
         }
         return path
@@ -70,10 +71,11 @@ class AdRepeatsMigrationTest {
                 assertEquals(original.copy(repeats = 2), repo.listing(original.id))
                 assertEquals(sources, repo.incoming().sortedBy { it.messageId }.map { it.copy(id = 0) })
                 db.blocking { room ->
-                    assertTrue(room.statisticsDao().counts(null).all { it.kind == "ACCEPTED" })
-                    assertEquals(3L, room.statisticsDao().counts(null).sumOf { it.count })
+                    val counts = room.statisticsDao().counts(null)
+                    assertEquals(3L, counts.filter { it.kind == "ACCEPTED" }.sumOf { it.count })
+                    assertEquals(1L, counts.single { it.kind == "TIKTOK" }.count)
                 }
-                assertNull(repo.nextRepost(false, true))
+                assertNull(db.nextCandidate(false, true))
             }
         }
         // The regular pipeline continues from the restored value.
