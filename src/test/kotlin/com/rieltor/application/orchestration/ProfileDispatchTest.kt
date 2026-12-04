@@ -58,6 +58,19 @@ class ProfileDispatchTest {
         override fun close() { worker.close(); db.close() }
     }
 
+    @Test fun `manual Threads post selects Kateryna and the specified listing before her first automatic turn`() = runBlocking {
+        Fixture().use { f ->
+            f.connect()
+            val old = f.repo.listing(f.add(1, f.now - 1000))!!
+            val id = f.repo.save(old.copy(id = 0, adId = "other-chat", chatId = 123))
+            f.add(2)
+            repeat(2) {
+                assertEquals(RepostStatus.Published, f.worker.repost(id, KATERYNA, RepostDestination.THREADS))
+            }
+            assertEquals(listOf(KATERYNA to RepostDestination.THREADS), f.calls)
+        }
+    }
+
     @Test fun `each account keeps its legacy schedule for 48 hours with a rotating first pick`() = runBlocking {
         Fixture().use { f ->
             f.connect()

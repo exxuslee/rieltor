@@ -266,7 +266,7 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
     }
 
     /** Reserve all ready slots in one writer transaction. The first pick rotates between passes. */
-    fun reserveSlots(slots: List<Slot>, id: Long? = null, requested: Pair<String, RepostDestination>? = null) = transaction { dao ->
+    fun reserveSlots(slots: List<Slot>, id: Long? = null, sourceChat: Long = REPOST_SOURCE_CHAT_ID) = transaction { dao ->
         val remaining = slots.toMutableList()
         var profile = dao.preferred("profile") ?: IRYNA
         val claims = mutableListOf<Claim>()
@@ -279,11 +279,8 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
                 continue
             }
             remaining.remove(slot)
-            val row = dao.candidate(REPOST_SOURCE_CHAT_ID, profile, slot.destination.name, slot.account,
+            val row = dao.candidate(sourceChat, profile, slot.destination.name, slot.account,
                 slot.since, id, database.dispatchSession) ?: continue
-            check(requested == null || requested == (profile to slot.destination)) {
-                "Queue selected $profile/${slot.destination} for listing $id"
-            }
             val identity = dao.link(row)
             val previous = dao.assignment(identity)
             val job = (previous ?: RepostAssignment(identity, java.util.UUID.randomUUID().toString(),
@@ -307,7 +304,7 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
         check(job != null && job.owner == database.dispatchSession &&
             job.status == (if (alreadySending) "SENDING" else "PREPARED")) { "Repost reservation changed" }
         val row = dao.listing(claim.row.id)
-        check(row != null && row.chatId == REPOST_SOURCE_CHAT_ID && row.status == ListingStatus.Active &&
+        check(row != null && row.chatId == claim.row.chatId && row.status == ListingStatus.Active &&
             row.sourceRevision == claim.row.sourceRevision && row.adId == claim.row.adId &&
             row.messageId == claim.row.messageId && row.repeats == 0 && isAllowRepost(dao, row.id)) { "Advertisement changed or forbids reposting" }
         dao.assign(job.copy(status = "SENDING"))

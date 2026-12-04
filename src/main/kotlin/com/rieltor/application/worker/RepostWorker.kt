@@ -68,41 +68,44 @@ class RepostWorker(
         for (claim in reserve(accounts.keys)) publish(claim)
     }
 
-    private suspend fun reserve(keys: Set<Pair<String, RepostDestination>>, id: Long? = null,
-                                requested: Pair<String, RepostDestination>? = null) = dispatch.withLock {
+    private suspend fun reserve(keys: Set<Pair<String, RepostDestination>>, id: Long? = null, sourceChat: Long = REPOST_SOURCE_CHAT_ID) = dispatch.withLock {
         val time = now()
         val slots = keys.mapNotNull { key ->
             val publisher = accounts.getValue(key)
             val profile = settings.profile(key.first)
             if (!profile.enabled(key.second) || settings.waitMillis(time, key.second, key.first) > 0) return@mapNotNull null
-            val since = if (key.first == "iryna") 0 else profile.connectedAt ?: return@mapNotNull null
+            val since = if (key.first == "iryna" || (id != null && key.second == RepostDestination.THREADS)) 0 else profile.connectedAt ?: return@mapNotNull null
             publisher.accountId?.let { CatalogRepository.Slot(key.first, key.second, it, since) }
         }
-        repository.reserveSlots(slots, id, requested).filter { claim ->
+        repository.reserveSlots(slots, id, sourceChat).filter { claim ->
             val slot = claim.slot
             if (settings.reserve(claim.job.attempt, claim.row.id, time, slot.destination, slot.profile, renew = true) == 0L) true
             else { repository.finish(claim, RepostStatus.Failed, time); false }
         }
     }
 
-    suspend fun repostTikTok(id: Long, profile: String = "iryna"): RepostStatus {
+    suspend fun repostTikTok(id: Long, profile: String = "iryna"): RepostStatus =
+        repost(id, profile, RepostDestination.TIKTOK)
+
+    suspend fun repost(id: Long, profile: String, destination: RepostDestination): RepostStatus {
         require(id > 0)
         val row = checkNotNull(repository.listing(id)) { "Listing $id was not found" }
-        val requested = profile to RepostDestination.TIKTOK
+        val requested = profile to destination
+        check(requested in accounts) { "No publisher for $profile/$destination" }
         fun saved(): RepostStatus? {
             val job = repository.assignment(id) ?: return null
-            check(job.profile == profile && job.destination == "TIKTOK") { "Assigned to ${job.profile}/${job.destination}: ${job.status}" }
+            check(job.profile == profile && job.destination == destination.name) { "Assigned to ${job.profile}/${job.destination}: ${job.status}" }
             val status = RepostStatus.fromCode(job.status)
             if (status == RepostStatus.Published || status == RepostStatus.DeliveredDraft) return status
-            check(status == RepostStatus.Failed || status == RepostStatus.Prepared) { "Assigned to $profile/TIKTOK: ${job.status}" }
+            check(status == RepostStatus.Failed || status == RepostStatus.Prepared) { "Assigned to $profile/$destination: ${job.status}" }
             return null
         }
         saved()?.let { return it }
-        check(row.chatId == REPOST_SOURCE_CHAT_ID) { "Reposts are allowed only from chatId=$REPOST_SOURCE_CHAT_ID" }
-        val claim = reserve(accounts.keys, id, requested).singleOrNull()
-            ?: return saved() ?: error("No eligible slot or listing for $profile/TIKTOK")
+        check(destination == RepostDestination.THREADS || row.chatId == REPOST_SOURCE_CHAT_ID) { "Reposts are allowed only from chatId=$REPOST_SOURCE_CHAT_ID" }
+        val claim = reserve(setOf(requested), id, row.chatId).singleOrNull()
+            ?: return saved() ?: error("No eligible slot or listing for $profile/$destination")
         val result = publish(claim)
-        check(result == RepostStatus.Published || result == RepostStatus.DeliveredDraft) { "$profile/TIKTOK: ${result.code}" }
+        check(result == RepostStatus.Published || result == RepostStatus.DeliveredDraft) { "$profile/$destination: ${result.code}" }
         return result
     }
 

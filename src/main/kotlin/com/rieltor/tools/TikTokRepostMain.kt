@@ -13,12 +13,13 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import com.rieltor.domain.model.RepostDestination
 import java.nio.file.Path
 
 internal fun parseTikTokRepostId(args: Array<String>): Long {
     val id = args.singleOrNull()?.toLongOrNull()
     require(id != null && id > 0) {
-        "Usage: ./gradlew repostTikTok --args=\"<positive adsTab.id>\""
+        "Expected a positive adsTab.id"
     }
     return id
 }
@@ -26,7 +27,9 @@ internal fun parseTikTokRepostId(args: Array<String>): Long {
 private val configJson = Json { ignoreUnknownKeys = true }
 
 /** Use the same worker offline, or forward to the service when it owns the settings lock. */
-fun main(args: Array<String>) = runBlocking {
+fun main(args: Array<String>) = runManualRepost(args, RepostDestination.TIKTOK)
+
+internal fun runManualRepost(args: Array<String>, destination: RepostDestination) = runBlocking {
     val profile = args.getOrNull(1) ?: IRYNA
     require(args.size in 1..2 && profile in setOf(IRYNA, KATERYNA))
     val id = parseTikTokRepostId(arrayOf(args.first()))
@@ -40,7 +43,7 @@ fun main(args: Array<String>) = runBlocking {
                 app.koin.get<RoomDatabaseStore>().use {
                     app.koin.get<HttpClient>().use {
                         app.koin.get<RepostWorker>().use { worker ->
-                            println("$profile/TIKTOK: listing=$id, status=${worker.repostTikTok(id, profile).code}")
+                            println("$profile/$destination: listing=$id, status=${worker.repost(id, profile, destination).code}")
                         }
                     }
                 }
@@ -56,11 +59,11 @@ fun main(args: Array<String>) = runBlocking {
         followRedirects = false
         install(HttpTimeout) { requestTimeoutMillis = Long.MAX_VALUE }
     }.use { client ->
-        val response = client.post("http://127.0.0.1:${settings.serverPort}/internal/repost/tiktok/$profile/$id") {
+        val response = client.post("http://127.0.0.1:${settings.serverPort}/internal/repost/${destination.name.lowercase()}/$profile/$id") {
             basicAuth(profile, password)
         }
         val result = response.bodyAsText()
         check(response.status.isSuccess()) { result }
-        println("$profile/TIKTOK: listing=$id, status=$result")
+        println("$profile/$destination: listing=$id, status=$result")
     }
 }

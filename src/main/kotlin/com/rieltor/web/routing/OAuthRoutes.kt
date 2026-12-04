@@ -7,6 +7,7 @@ import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import com.rieltor.domain.model.RepostDestination
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.UUID
@@ -54,14 +55,17 @@ fun Route.oauthRoutes(registry: OAuthRegistry, secrets: SecretRepository) {
 
 fun Route.manualRepostRoute(registry: OAuthRegistry, secrets: SecretRepository, worker: RepostWorker) {
     // The production reverse proxy excludes this local operator endpoint.
-    post("/internal/repost/tiktok/{profile}/{id}") {
+    post("/internal/repost/{service}/{profile}/{id}") {
         if (call.request.local.remoteAddress !in setOf("127.0.0.1", "::1", "0:0:0:0:0:0:0:1"))
             return@post call.respond(HttpStatusCode.NotFound)
         val profile = call.parameters["profile"].orEmpty()
-        if (!registry.supports(profile, "tiktok")) return@post call.respond(HttpStatusCode.NotFound)
+        val service = call.parameters["service"].orEmpty()
+        val destination = RepostDestination.entries.firstOrNull { it.name.lowercase() == service }
+            ?: return@post call.respond(HttpStatusCode.NotFound)
+        if (!registry.supports(profile, service)) return@post call.respond(HttpStatusCode.NotFound)
         if (!call.authorized(profile, secrets)) return@post
         val id = call.parameters["id"]?.toLongOrNull()?.takeIf { it > 0 } ?: return@post call.respond(HttpStatusCode.BadRequest)
-        try { call.respondText(worker.repostTikTok(id, profile).code) }
+        try { call.respondText(worker.repost(id, profile, destination).code) }
         catch (e: IllegalStateException) { call.respondText(e.message.orEmpty(), status = HttpStatusCode.Conflict) }
     }
 }
