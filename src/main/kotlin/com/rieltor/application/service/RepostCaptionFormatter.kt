@@ -1,11 +1,8 @@
 package com.rieltor.application.service
 
-import com.rieltor.domain.model.BalancedCaptionVariant
+import com.rieltor.domain.model.*
 import com.rieltor.domain.model.BalancedCaptionVariant.*
-import com.rieltor.domain.model.ConversationalCaptionVariant
 import com.rieltor.domain.model.ConversationalCaptionVariant.*
-import com.rieltor.domain.model.ListingMessage
-import com.rieltor.domain.model.RepostCaptionStyle
 
 /** Leads with searchable listing facts and reuses only prepared public content. */
 class RepostCaptionFormatter {
@@ -21,8 +18,19 @@ class RepostCaptionFormatter {
     ): String {
         val text = when (style) {
             RepostCaptionStyle.STANDARD -> checkNotNull(standard.format(listing))
-            RepostCaptionStyle.CONVERSATIONAL -> compact(listing, location, conversational = true, variant = conversationalVariant)
-            RepostCaptionStyle.BALANCED -> compact(listing, location, conversational = false, balancedVariant = balancedVariant)
+            RepostCaptionStyle.CONVERSATIONAL -> compact(
+                listing,
+                location,
+                conversational = true,
+                variant = conversationalVariant
+            )
+
+            RepostCaptionStyle.BALANCED -> compact(
+                listing,
+                location,
+                conversational = false,
+                balancedVariant = balancedVariant
+            )
         }
 
         if (text.length <= maxLength) return text
@@ -31,7 +39,9 @@ class RepostCaptionFormatter {
     }
 
     private fun compact(
-        listing: ListingMessage, location: String, conversational: Boolean,
+        listing: ListingMessage,
+        location: String,
+        conversational: Boolean,
         variant: ConversationalCaptionVariant = DIRECT,
         balancedVariant: BalancedCaptionVariant = STRUCTURED,
     ): String {
@@ -54,7 +64,9 @@ class RepostCaptionFormatter {
             OVERVIEW -> "Перегляд — за телефоном."
         }
         val footer = "$contact\n${listing.phone} ${listing.contactName}"
-        val place = listOf(location, listing.address.orEmpty()).filter(String::isNotBlank).distinct().joinToString(", ")
+        val namedLocation = location.takeUnless { it == CatalogCodes.locationName("OTHER") }.orEmpty()
+        val place = listOf(namedLocation, listing.address.orEmpty())
+            .filter(String::isNotBlank).distinct().joinToString(", ")
 
         // Keep the property, location, price and contact ahead of optional details.
         val mandatory = buildList {
@@ -66,10 +78,12 @@ class RepostCaptionFormatter {
         paragraphs += mandatory
         // Prioritize area, rooms and other main parameters, then supported program names
         // and features. Keep each fact intact: planned gas must not become connected gas.
-        val candidates = listing.keyParameters.filter(String::isNotBlank).take(4) +
-            listOfNotNull(listing.governmentPrograms?.takeIf(String::isNotBlank)) +
-            listing.additionalParameters.filter(String::isNotBlank).take(2) +
-            listOfNotNull(listing.registration)
+        val candidates = buildList {
+            addAll(listing.keyParameters.filter(String::isNotBlank).take(4))
+            addAll(listOfNotNull(listing.governmentPrograms?.takeIf(String::isNotBlank)))
+            addAll(listing.additionalParameters.filter(String::isNotBlank).take(2))
+            addAll(listOfNotNull(listing.registration))
+        }
         val selected = mutableListOf<String>()
         val separator = if (conversational) when (variant) {
             DIRECT -> "; "
@@ -81,7 +95,7 @@ class RepostCaptionFormatter {
             OVERVIEW -> "\n— "
         }
         val factPrefix = if (conversational || balancedVariant == FEATURES) ""
-            else if (balancedVariant == OVERVIEW) "— " else "• "
+        else if (balancedVariant == OVERVIEW) "— " else "• "
         for (fact in candidates.map(String::trim).filter(String::isNotBlank).distinct()) {
             val proposed = selected + fact
             val block = factPrefix + proposed.joinToString(separator)
@@ -89,7 +103,11 @@ class RepostCaptionFormatter {
         }
         val facts = selected.takeIf { it.isNotEmpty() }
             ?.let { factPrefix + it.joinToString(separator) }
-        return (paragraphs + listOfNotNull(facts) + footer).joinToString("\n\n")
+        return buildList {
+            addAll(paragraphs)
+            addAll(listOfNotNull(facts))
+            add(footer)
+        }.joinToString("\n\n")
     }
 
     private fun shorten(value: String, limit: Int): String =

@@ -38,6 +38,19 @@ class RepostCaptionFormatterTest {
         assertEquals(ListingCaptionFormatter().format(listing), formatter.format(listing, RepostCaptionStyle.STANDARD))
     }
 
+    @Test fun `other location is omitted from reposts while the actual address is kept`() {
+        val location = CatalogCodes.locationName("OTHER")
+        for (style in RepostCaptionStyle.entries) {
+            val withoutAddress = formatter.format(listing.copy(address = null), style, location)
+            assertFalse(withoutAddress.contains(location))
+            assertFalse(withoutAddress.contains("📍"))
+
+            val withAddress = formatter.format(listing, style, location)
+            assertFalse(withAddress.contains(location))
+            assertContains(withAddress, "📍 вул. Дніпровська")
+        }
+    }
+
     @Test fun `conversational caption leads with searchable facts and uses a short invitation`() {
         val text = formatter.format(listing, RepostCaptionStyle.CONVERSATIONAL, "Гостомель")
         assertTrue(text.startsWith("Продам будинок\n\n📍 Гостомель, вул. Дніпровська"))

@@ -14,26 +14,7 @@ class PrepareCatalogListingUseCase(
         val type = CatalogCodes.normalizeType(source.typeOfRealty)
         val clean = prepareContent(source.text)
         val warnings = mutableListOf<String>()
-        val locationText = distanceToCity.replace(source.text, "")
-        val matchedLocations = listOf(
-            "IRPIN" to "ірп[іе]н|ирпен",
-            "BUCHA" to "буч[аіи]",
-            "VORZEL" to "ворзел|ворзель",
-            "HOSTOMEL" to "гостомел",
-            "NEMISHAIEVE" to "нем[іие]ша[єе]в",
-            "STOYANKA" to "стоянк",
-            "HORENYCHI" to "горенич",
-            "HORENKA" to "гор[еє]н[кц]",
-            "MYKHAILIVKA_RUBEZHIVKA" to "михайл[іи]вк[аіи][ -]рубеж[іе]вк",
-            "BILOHORODKA" to "б[іи]логородк",
-            "DMYTRIVKA" to "дмитр[іи]вк"
-        )
-            .filter { Regex(it.second, RegexOption.IGNORE_CASE).containsMatchIn(locationText) }.map { it.first }
-        val location = when (matchedLocations.size) {
-            0 -> "OTHER"
-            1 -> matchedLocations.single()
-            else -> null
-        }
+        val location = detectLocation(source.text)
         val priceMatch = extractPrice(source.text)
         val price = priceMatch?.amount
         val currency = priceMatch?.currency?.lowercase()?.let {
@@ -135,8 +116,28 @@ class PrepareCatalogListingUseCase(
         bargain.containsMatchIn(line) && !noBargain.containsMatchIn(line)
     }
 
-    private companion object {
-        val distanceToCity = Regex("""(?iu)\d+(?:[.,]\d+)?\s*км\s*(?:від|до|от)\s+[\p{L}’'ʼ-]+""")
+    companion object {
+        internal fun detectLocation(text: String): String? {
+            val locationText = distanceToCity.replace(text, "")
+            val matches = locationPatterns.filter { (_, pattern) -> pattern.containsMatchIn(locationText) }
+            return if (matches.isEmpty()) "OTHER" else matches.singleOrNull()?.first
+        }
+
+        private val locationPatterns = listOf(
+            "IRPIN" to "ірп[іе]н|ирпен",
+            "BUCHA" to "буч[аіи]",
+            "VORZEL" to "ворзел|ворзель",
+            "HOSTOMEL" to "гостомел",
+            "NEMISHAIEVE" to "нем[іие]ша[єе]в",
+            "STOYANKA" to "стоянк",
+            "HORENYCHI" to "горенич",
+            "HORENKA" to "гор[еє]н[кц]",
+            "MYKHAILIVKA_RUBEZHIVKA" to "михайл[іи]вк[аіи][ -]рубеж[іе]вк",
+            "BILOHORODKA" to "б[іи]логородк",
+            "DMYTRIVKA" to "дмитр[іи]вк",
+            "SHEVCHENKOVE" to """(?<!\p{L})шевченков(?:е|ому|ого|о)(?!\p{L})""",
+        ).map { (code, pattern) -> code to Regex(pattern, RegexOption.IGNORE_CASE) }
+        private val distanceToCity = Regex("""(?iu)\d+(?:[.,]\d+)?\s*км\s*(?:від|до|от)\s+[\p{L}’'ʼ-]+""")
         val ALL_PROGRAMS = CatalogCodes.programs.toList()
         val programPatterns = linkedMapOf(
             "EOSELIA" to Regex("""(?iu)[#\s]*[єе]осел\p{L}*|єоселя\s*впо"""),
