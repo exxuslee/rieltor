@@ -32,7 +32,7 @@ tasks.register<JavaExec>("importTelegramHistory") {
 
 tasks.register<JavaExec>("repostTikTok") {
     group = "application"
-    description = "Repost one adsTab row through the shared queue: --args=\"<id> [iryna|kateryna]\""
+    description = "Manually repost one adsTab row: --args=\"<id> [iryna|kateryna]\""
     classpath = sourceSets["main"].runtimeClasspath
     mainClass.set("com.rieltor.tools.TikTokRepostMainKt")
 }

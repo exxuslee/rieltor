@@ -50,7 +50,19 @@ class TikTokPhotoPublisher(
     override suspend fun publish(photoUrls: List<String>, caption: String?): PublishReceipt =
         publishAssigned(checkNotNull(accountId), photoUrls, caption) {}
 
-    override suspend fun publishAssigned(account: String, photoUrls: List<String>, caption: String?, beforeSend: () -> Unit): PublishReceipt {
+    override suspend fun publishAssigned(account: String, photoUrls: List<String>, caption: String?, beforeSend: () -> Unit): PublishReceipt =
+        publishPhoto(account, photoUrls, caption, beforeSend, respectPublishInterval = true)
+
+    override suspend fun publishManual(account: String, photoUrls: List<String>, caption: String?, beforeSend: () -> Unit): PublishReceipt =
+        publishPhoto(account, photoUrls, caption, beforeSend, respectPublishInterval = false)
+
+    private suspend fun publishPhoto(
+        account: String,
+        photoUrls: List<String>,
+        caption: String?,
+        beforeSend: () -> Unit,
+        respectPublishInterval: Boolean,
+    ): PublishReceipt {
         require(photoUrls.isNotEmpty()) { "At least one photo URL is required." }
         require(maxPhotoCount in 1..TIKTOK_API_MAX_PHOTO_COUNT) {
             "TikTok photo limit must be between 1 and $TIKTOK_API_MAX_PHOTO_COUNT."
@@ -69,7 +81,8 @@ class TikTokPhotoPublisher(
             var lastRateLimitError: TikTokRateLimitException? = null
             repeat(rateLimitMaxAttempts) { attempt ->
                 val accessToken = auth.validAccessToken(account)
-                waitForPublishSlot()
+                if (respectPublishInterval) waitForPublishSlot()
+                lastPublishAttemptAtMillis = nowMillis()
                 try {
                     return@withLock initializePublish(accessToken, photoUrls, caption, beforeSend)
                 } catch (error: TikTokRateLimitException) {
@@ -95,7 +108,6 @@ class TikTokPhotoPublisher(
             val remainingDelay = minPublishIntervalMillis - (nowMillis() - previousAttempt)
             if (remainingDelay > 0) delayMillis(remainingDelay)
         }
-        lastPublishAttemptAtMillis = nowMillis()
     }
 
     private suspend fun initializePublish(

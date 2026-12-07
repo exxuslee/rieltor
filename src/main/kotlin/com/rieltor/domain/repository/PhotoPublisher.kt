@@ -16,6 +16,9 @@ interface PhotoPublisher {
         return publish(photoUrls, caption)
     }
 
+    suspend fun publishManual(account: String, photoUrls: List<String>, caption: String?, beforeSend: () -> Unit): PublishReceipt =
+        publishAssigned(account, photoUrls, caption, beforeSend)
+
     suspend fun publish(photoUrls: List<String>, caption: String?): PublishReceipt
 }
 

@@ -20,7 +20,8 @@ class CatalogPhotoPublicationTest {
             assertTrue(calls.isEmpty())
             assertFalse(repo.isAllowRepost(id))
             assertTrue(repo.listing(id)?.repostTikTok in setOf("PENDING", "FAILED"))
-            assertFailsWith<IllegalStateException> { worker.repostTikTok(id) }
+            assertEquals(RepostStatus.Published, worker.repostTikTok(id))
+            assertEquals(RepostDestination.TIKTOK, calls.single().first)
         }
     }
 
@@ -104,7 +105,7 @@ class CatalogPhotoPublicationTest {
             }
             RepostWorker(repo, db.settings, publishers, media) { 5000L }.use { worker ->
                 test(repo, id, worker, calls)
-                assertEquals(if (disabled || blockOnWait) 0 else 1, maximumActive)
+                assertEquals(if (disabled) 0 else 1, maximumActive)
                 assertEquals(if (disabled) 0 else 1, db.settings.profile().slotReservations.size)
                 assertEquals(0, db.settings.profile().threadsSlotReservations.size)
             }

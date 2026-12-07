@@ -4,6 +4,7 @@ import com.rieltor.application.port.Worker
 import com.rieltor.application.service.RepostCaptionFormatter
 import com.rieltor.domain.model.*
 import com.rieltor.domain.repository.PhotoPublisher
+import com.rieltor.domain.repository.RepostRejected
 import com.rieltor.infrastructure.config.JsonSettingsStore
 import com.rieltor.infrastructure.database.mapper.CatalogListingMapper
 import com.rieltor.infrastructure.database.model.AdEntity
@@ -16,6 +17,7 @@ import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.time.ZoneId
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 class RepostWorker(
@@ -68,16 +70,16 @@ class RepostWorker(
         for (claim in reserve(accounts.keys)) publish(claim)
     }
 
-    private suspend fun reserve(keys: Set<Pair<String, RepostDestination>>, id: Long? = null, sourceChat: Long = REPOST_SOURCE_CHAT_ID) = dispatch.withLock {
+    private suspend fun reserve(keys: Set<Pair<String, RepostDestination>>) = dispatch.withLock {
         val time = now()
         val slots = keys.mapNotNull { key ->
             val publisher = accounts.getValue(key)
             val profile = settings.profile(key.first)
             if (!profile.enabled(key.second) || settings.waitMillis(time, key.second, key.first) > 0) return@mapNotNull null
-            val since = if (key.first == "iryna" || (id != null && key.second == RepostDestination.THREADS)) 0 else profile.connectedAt ?: return@mapNotNull null
+            val since = if (key.first == "iryna") 0 else profile.connectedAt ?: return@mapNotNull null
             publisher.accountId?.let { CatalogRepository.Slot(key.first, key.second, it, since) }
         }
-        repository.reserveSlots(slots, id, sourceChat).filter { claim ->
+        repository.reserveSlots(slots).filter { claim ->
             val slot = claim.slot
             if (settings.reserve(claim.job.attempt, claim.row.id, time, slot.destination, slot.profile, renew = true) == 0L) true
             else { repository.finish(claim, RepostStatus.Failed, time); false }
@@ -90,57 +92,64 @@ class RepostWorker(
     suspend fun repost(id: Long, profile: String, destination: RepostDestination): RepostStatus {
         require(id > 0)
         val row = checkNotNull(repository.listing(id)) { "Listing $id was not found" }
-        val requested = profile to destination
-        check(requested in accounts) { "No publisher for $profile/$destination" }
-        fun saved(): RepostStatus? {
-            val job = repository.assignment(id) ?: return null
-            check(job.profile == profile && job.destination == destination.name) { "Assigned to ${job.profile}/${job.destination}: ${job.status}" }
-            val status = RepostStatus.fromCode(job.status)
-            if (status == RepostStatus.Published || status == RepostStatus.DeliveredDraft) return status
-            check(status == RepostStatus.Failed || status == RepostStatus.Prepared) { "Assigned to $profile/$destination: ${job.status}" }
-            return null
-        }
-        saved()?.let { return it }
-        check(destination == RepostDestination.THREADS || row.chatId == REPOST_SOURCE_CHAT_ID) { "Reposts are allowed only from chatId=$REPOST_SOURCE_CHAT_ID" }
-        val claim = reserve(setOf(requested), id, row.chatId).singleOrNull()
-            ?: return saved() ?: error("No eligible slot or listing for $profile/$destination")
-        val result = publish(claim)
+        val publisher = checkNotNull(accounts[profile to destination]) { "No publisher for $profile/$destination" }
+        val account = checkNotNull(publisher.accountId) { "No connected account for $profile/$destination" }
+        val result = publish(row, CatalogRepository.Slot(profile, destination, account))
         check(result == RepostStatus.Published || result == RepostStatus.DeliveredDraft) { "$profile/$destination: ${result.code}" }
         return result
     }
 
-    private suspend fun publish(claim: CatalogRepository.Claim): RepostStatus {
-        val slot = claim.slot
+    private suspend fun publish(claim: CatalogRepository.Claim) = publish(claim.row, claim.slot, claim)
+
+    private suspend fun publish(
+        row: AdEntity,
+        slot: CatalogRepository.Slot,
+        claim: CatalogRepository.Claim? = null,
+    ): RepostStatus {
         val publisher = accounts.getValue(slot.profile to slot.destination)
+        val attempt = claim?.job?.attempt ?: UUID.randomUUID().toString()
         var sending = false
         val result = try {
-            val urls = photoUrls(claim.row, publisher.maxPhotoCount)
+            val urls = photoUrls(row, publisher.maxPhotoCount)
             val profile = settings.profile(slot.profile)
-            val listing = listingMapper.toMessage(claim.row, profile.repostContactPhone).copy(contactName = profile.name)
-            publisher.awaitPublishSlot()
-            check(repository.isAllowRepost(claim.row.id))
-            val selection = settings.reserveCaption(claim.job.attempt, slot.destination, slot.profile)
-            val caption = captionFormatter.format(listing, selection.style, CatalogCodes.locationName(claim.row.location),
+            val listing = listingMapper.toMessage(row, profile.repostContactPhone).copy(contactName = profile.name)
+            if (claim != null) {
+                publisher.awaitPublishSlot()
+                check(repository.isAllowRepost(row.id))
+            }
+            val selection = settings.reserveCaption(attempt, slot.destination, slot.profile)
+            val caption = captionFormatter.format(listing, selection.style, CatalogCodes.locationName(row.location),
                 selection.conversationalVariant ?: ConversationalCaptionVariant.DIRECT,
                 selection.balancedVariant ?: BalancedCaptionVariant.STRUCTURED,
                 maxLength = if (slot.destination == RepostDestination.THREADS) 500 else 4000)
-            val receipt = publisher.publishAssigned(slot.account, urls, caption) {
-                check(settings.profile(slot.profile).enabled(slot.destination) && publisher.accountId == slot.account) { "Binding changed" }
-                repository.markSending(claim, sending)
+            val beforeSend: () -> Unit = {
+                check(publisher.accountId == slot.account) { "Binding changed" }
+                if (claim != null) {
+                    check(settings.profile(slot.profile).enabled(slot.destination)) { "Publisher disabled" }
+                    repository.markSending(claim, sending)
+                }
                 sending = true
             }
+            val receipt = if (claim == null) publisher.publishManual(slot.account, urls, caption, beforeSend)
+                else publisher.publishAssigned(slot.account, urls, caption, beforeSend)
             if (receipt.privacyLevel == "DRAFT") RepostStatus.DeliveredDraft else RepostStatus.Published
         } catch (e: CancellationException) {
-            repository.finish(claim, if (sending) RepostStatus.Unknown else RepostStatus.Failed, now())
+            val status = if (sending) RepostStatus.Unknown else RepostStatus.Failed
+            if (claim != null) repository.finish(claim, status, now())
+            else logger.warn("Manual repost cancelled. attempt={}, listing={}, profile={}, destination={}, status={}",
+                attempt, row.id, slot.profile, slot.destination, status.code)
             throw e
         } catch (e: Exception) {
-            logger.warn("Repost failed. attempt={}, profile={}, destination={}, error={}", claim.job.attempt,
+            logger.warn("Repost failed. attempt={}, profile={}, destination={}, error={}", attempt,
                 slot.profile, slot.destination, e.javaClass.simpleName)
-            if (sending && e !is com.rieltor.domain.repository.RepostRejected) RepostStatus.Unknown else RepostStatus.Failed
+            if (sending && e !is RepostRejected) RepostStatus.Unknown else RepostStatus.Failed
         }
-        repository.finish(claim, result, now())
-        logger.info("Repost attempt={} listing={} profile={} destination={} account={} status={}",
-            claim.job.attempt, claim.row.id, slot.profile, slot.destination, slot.account, result.code)
+        if (claim != null) repository.finish(claim, result, now())
+        else if (result == RepostStatus.Published || result == RepostStatus.DeliveredDraft) {
+            repository.recordManualRepost(row, slot, attempt, now())
+        }
+        logger.info("Repost attempt={} listing={} profile={} destination={} account={} status={} manual={}",
+            attempt, row.id, slot.profile, slot.destination, slot.account, result.code, claim == null)
         return result
     }
 

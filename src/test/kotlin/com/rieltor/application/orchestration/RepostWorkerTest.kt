@@ -64,7 +64,7 @@ class RepostWorkerTest {
     }
 
     @Test
-    fun `other chats cannot repost automatically or manually and do not consume slots`() = runBlocking<Unit> {
+    fun `other chats can repost manually without consuming automatic slots`() = runBlocking<Unit> {
         val directory = Files.createTempDirectory("repost-source")
         RoomDatabaseStore(directory.resolve("test.db")).use { db ->
             db.settings.updateProfile { it.copy(tiktokEnabled = true, threadsEnabled = true, minIntervalMs = 0) }
@@ -94,17 +94,16 @@ class RepostWorkerTest {
                 worker.runOnce()
                 assertTrue(calls.isEmpty())
                 assertTrue(db.settings.profile().slotReservations.isEmpty())
-                val error = assertFailsWith<IllegalStateException> { worker.repostTikTok(deniedId) }
-                assertContains(error.message.orEmpty(), "-1002681732909")
+                assertEquals(RepostStatus.Published, worker.repostTikTok(deniedId))
+                assertTrue(db.settings.profile().slotReservations.isEmpty())
                 for (destination in RepostDestination.entries) {
                     assertFalse(repo.claimForTest(deniedId, destination) != null)
                 }
                 repo.save(allowed)
                 worker.runOnce()
-                assertEquals(listOf(RepostDestination.TIKTOK), calls)
-                assertEquals(1, calls.size)
+                assertEquals(listOf(RepostDestination.TIKTOK, RepostDestination.TIKTOK), calls)
                 worker.runOnce()
-                assertEquals(1, calls.size)
+                assertEquals(2, calls.size)
                 assertNotNull(repo.publicListing(deniedId))
             }
         }

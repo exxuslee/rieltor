@@ -265,6 +265,11 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
         dao.listing(id)?.let { dao.assignment(dao.link(it)) }
     }
 
+    fun recordManualRepost(row: AdEntity, slot: Slot, attempt: String, now: Long) = transaction { dao ->
+        dao.recordStatistic(StatisticsEvent(slot.destination.name, "manual:$attempt", row.chatId, row.messageId,
+            row.id, row.adId, now, row.messageThreadId, slot.profile))
+    }
+
     /** Reserve all ready slots in one writer transaction. The first pick rotates between passes. */
     fun reserveSlots(slots: List<Slot>, id: Long? = null, sourceChat: Long = REPOST_SOURCE_CHAT_ID) = transaction { dao ->
         val remaining = slots.toMutableList()

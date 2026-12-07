@@ -16,10 +16,10 @@ import kotlin.test.*
 class TikTokRepostTest {
     @Test
     fun `id must be a single positive long`() {
-        assertEquals(42L, parseTikTokRepostId(arrayOf("42")))
+        assertEquals(42L, parseManualRepostId(arrayOf("42")))
         for (args in listOf(emptyArray(), arrayOf("abc"), arrayOf("0"), arrayOf("-1"),
             arrayOf("1", "2"), arrayOf("9223372036854775808"))) {
-            assertFailsWith<IllegalArgumentException> { parseTikTokRepostId(args) }
+            assertFailsWith<IllegalArgumentException> { parseManualRepostId(args) }
         }
     }
 
@@ -58,14 +58,12 @@ class TikTokRepostTest {
             }
             RepostWorker(repo, db.settings, listOf(publisher), media).use { worker ->
                 assertFailsWith<IllegalStateException> { worker.repostTikTok(999999) }
-                assertFailsWith<IllegalStateException> { worker.repostTikTok(hiddenId) }
                 assertFailsWith<IllegalStateException> { worker.repostTikTok(noPhotosId) }
                 db.settings.updateProfile { it.copy(blockedUntil = Long.MAX_VALUE) }
                 assertEquals(0, calls)
                 worker.runOnce()
                 assertEquals(0, calls)
-                assertFailsWith<IllegalStateException> { worker.repostTikTok(id) }
-                db.settings.updateProfile { it.copy(blockedUntil = 0, tiktokEnabled = true, minIntervalMs = 0) }
+                assertEquals(RepostStatus.Published, worker.repostTikTok(hiddenId))
                 assertEquals(RepostStatus.Published, worker.repostTikTok(id))
                 assertEquals(RepostStatus.Published, worker.repostTikTok(id))
                 draft = true
@@ -73,15 +71,20 @@ class TikTokRepostTest {
                 assertEquals(RepostStatus.DeliveredDraft, worker.repostTikTok(newerId))
                 fail = true
                 val uncertain = add(5)
-                repeat(2) { assertFailsWith<IllegalStateException> { worker.repostTikTok(uncertain) } }
-                assertEquals("UNKNOWN", repo.listing(uncertain)?.repostTikTok)
-                assertEquals(3, calls)
+                repeat(2) {
+                    val error = assertFailsWith<IllegalStateException> { worker.repostTikTok(uncertain) }
+                    assertContains(error.message.orEmpty(), "UNKNOWN")
+                }
+                assertNull(repo.assignment(uncertain))
+                val deliveries = db.blocking { it.statisticsDao().publications(null, 10, 0) }
+                assertEquals(mapOf(hiddenId to 1, id to 2, newerId to 2), deliveries.groupingBy { requireNotNull(it.listingId) }.eachCount())
+                assertEquals(7, calls)
             }
         }
     }
 
     @Test
-    fun `manual claim blocks concurrent attempts and allows retry after known failure`() {
+    fun `queue claim blocks concurrent attempts and allows retry after known failure`() {
         val directory = Files.createTempDirectory("manual-tiktok-claim")
         RoomDatabaseStore(directory.resolve("test.db")).use { db ->
             val repo = CatalogRepository(db)

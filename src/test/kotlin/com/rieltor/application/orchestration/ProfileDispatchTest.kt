@@ -64,10 +64,32 @@ class ProfileDispatchTest {
             val old = f.repo.listing(f.add(1, f.now - 1000))!!
             val id = f.repo.save(old.copy(id = 0, adId = "other-chat", chatId = 123))
             f.add(2)
+            val target = KATERYNA to RepostDestination.THREADS
             repeat(2) {
                 assertEquals(RepostStatus.Published, f.worker.repost(id, KATERYNA, RepostDestination.THREADS))
             }
-            assertEquals(listOf(KATERYNA to RepostDestination.THREADS), f.calls)
+            assertEquals(listOf(target, target), f.calls)
+        }
+    }
+
+    @Test fun `manual TikTok publishes to Kateryna after Threads delivery to Iryna`() = runBlocking {
+        Fixture().use { f ->
+            val id = f.add(1)
+            f.db.settings.updateProfile(IRYNA) { it.copy(tiktokEnabled = false) }
+            f.worker.runOnce()
+            val threads = assertNotNull(f.repo.assignment(id))
+            assertEquals("PUBLISHED", threads.status)
+            f.connect()
+            f.db.settings.updateProfile(KATERYNA) {
+                it.copy(tiktokEnabled = false, blockedUntil = Long.MAX_VALUE, connectedAt = f.now + 1)
+            }
+            assertEquals(RepostStatus.DeliveredDraft, f.worker.repostTikTok(id, KATERYNA))
+            assertEquals(listOf(IRYNA to RepostDestination.THREADS, KATERYNA to RepostDestination.TIKTOK), f.calls)
+            assertEquals(threads, f.repo.assignment(id))
+            assertTrue(f.db.settings.profile(KATERYNA).slotReservations.isEmpty())
+            val publications = f.db.blocking { it.statisticsDao().publications(null, 10, 0) }
+            assertEquals(setOf(IRYNA to "THREADS", KATERYNA to "TIKTOK"), publications.map { requireNotNull(it.profile) to it.kind }.toSet())
+            assertTrue(publications.all { it.listingId == id })
         }
     }
 
@@ -136,7 +158,7 @@ class ProfileDispatchTest {
         }
     }
 
-    @Test fun `manual race edits reimports and restart all retain a single delivery`() = runBlocking {
+    @Test fun `concurrent automatic passes edits reimports and restart retain a single delivery`() = runBlocking {
         Fixture().use { f ->
             val id = f.add(1)
             val entered = CompletableDeferred<Unit>()
@@ -144,9 +166,9 @@ class ProfileDispatchTest {
             f.beforeDelivery = { entered.complete(Unit); release.await() }
             val auto = launch { f.worker.runOnce() }
             entered.await()
-            assertFailsWith<IllegalStateException> { f.worker.repostTikTok(id) }
+            f.worker.runOnce()
             release.complete(Unit); auto.join()
-            assertEquals(RepostStatus.DeliveredDraft, f.worker.repostTikTok(id))
+            assertEquals("DELIVERED_DRAFT", f.repo.assignment(id)?.status)
             val original = f.repo.listing(id)!!
             f.repo.save(original.copy(adId = "edited", sourceRevision = "2"))
             f.repo.save(original.copy(adId = "edited", messageId = 2, sourceRevision = "3"))
@@ -160,7 +182,6 @@ class ProfileDispatchTest {
             RoomDatabaseStore(path, f.db.settings, ownsSettings = false).use { restarted ->
                 val repo = CatalogRepository(restarted)
                 RepostWorker(repo, f.db.settings, f.publishers, f.media) { f.now }.use { worker ->
-                    assertEquals(RepostStatus.DeliveredDraft, worker.repostTikTok(reimport))
                     worker.runOnce()
                 }
             }

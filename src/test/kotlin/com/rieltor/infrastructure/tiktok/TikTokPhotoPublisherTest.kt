@@ -23,7 +23,7 @@ import kotlin.test.assertTrue
 
 class TikTokPhotoPublisherTest {
     @Test
-    fun `queues concurrent posts and keeps safe interval between them`() = runBlocking {
+    fun `paces concurrent automatic posts and skips the local interval for manual posts`() = runBlocking {
         val json = Json { ignoreUnknownKeys = true }
         var clockMillis = 0L
         val publishRequestTimes = mutableListOf<Long>()
@@ -65,6 +65,11 @@ class TikTokPhotoPublisherTest {
         }.awaitAll()
 
         assertEquals(listOf(0L, 11_000L, 22_000L), publishRequestTimes)
+
+        val account = requireNotNull(publisher.accountId)
+        repeat(2) { publisher.publishManual(account, listOf("https://api.example/media/manual.jpg"), "manual") {} }
+        publisher.publish(listOf("https://api.example/media/automatic.jpg"), "automatic")
+        assertEquals(listOf(0L, 11_000L, 22_000L, 22_000L, 22_000L, 33_000L), publishRequestTimes)
     }
 
     @Test
