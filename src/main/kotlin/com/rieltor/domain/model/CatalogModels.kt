@@ -84,6 +84,7 @@ object CatalogCodes {
         "BILOHORODKA" to "Білогородка",
         "DMYTRIVKA" to "Дмитрівка",
         "SHEVCHENKOVE" to "Шевченкове",
+        "BLYSTAVYTSIA" to "Блиставиця",
         "OTHER" to "Інша локація",
     )
     val locations: Set<String> = locationNames.keys

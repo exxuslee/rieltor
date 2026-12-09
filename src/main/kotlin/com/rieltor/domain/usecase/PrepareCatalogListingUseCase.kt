@@ -136,6 +136,7 @@ class PrepareCatalogListingUseCase(
             "BILOHORODKA" to "б[іи]логородк",
             "DMYTRIVKA" to "дмитр[іи]вк",
             "SHEVCHENKOVE" to """(?<!\p{L})шевченков(?:е|ому|ого|о)(?!\p{L})""",
+            "BLYSTAVYTSIA" to """(?<!\p{L})блиставиц(?:я|і|ю|ею|е|а|ы|у|ей)(?!\p{L})""",
         ).map { (code, pattern) -> code to Regex(pattern, RegexOption.IGNORE_CASE) }
         private val distanceToCity = Regex("""(?iu)\d+(?:[.,]\d+)?\s*км\s*(?:від|до|от)\s+[\p{L}’'ʼ-]+""")
         val ALL_PROGRAMS = CatalogCodes.programs.toList()

@@ -17,7 +17,7 @@ import java.nio.file.attribute.PosixFilePermission
 
 @Database(
     entities = [IncomingEntity::class, AdEntity::class, StatisticsEvent::class, RepostAssignment::class, RepostAlias::class, RepostTurn::class],
-    version = 41,
+    version = 42,
     exportSchema = true,
 )
 internal abstract class RieltorDatabase : RoomDatabase() {
@@ -28,6 +28,9 @@ internal abstract class RieltorDatabase : RoomDatabase() {
 // Migrations up to 22 intentionally keep the historical table name `incoming_telegram_messages`:
 // it is what the schema was called at those versions. The table becomes `incomeTab` in 22 -> 23.
 private fun migrations(stabilityMs: Long) = arrayOf(
+    object : Migration(41, 42) {
+        override fun migrate(connection: SQLiteConnection) = backfillLocations(connection, setOf("BLYSTAVYTSIA"))
+    },
     object : Migration(40, 41) {
         override fun migrate(connection: SQLiteConnection) = backfillLocations(connection, setOf("SHEVCHENKOVE"))
     },

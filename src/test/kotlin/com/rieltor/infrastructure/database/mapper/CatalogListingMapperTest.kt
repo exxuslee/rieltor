@@ -190,6 +190,9 @@ class CatalogListingMapperTest {
             "Шевченкове" to "SHEVCHENKOVE",
             "у Шевченковому" to "SHEVCHENKOVE",
             "Шевченково" to "SHEVCHENKOVE",
+            "Блиставиця" to "BLYSTAVYTSIA",
+            "у Блиставиці" to "BLYSTAVYTSIA",
+            "Блиставица" to "BLYSTAVYTSIA",
         ).forEach { (location, code) ->
             assertEquals(code, parse(baseListing().replace("Ірпінь", location)).location, location)
         }
