@@ -36,9 +36,7 @@ internal interface CatalogDao {
         SELECT a.* FROM adsTab a
         LEFT JOIN repostAliases alias ON alias.alias='ad:' || a.adId
         LEFT JOIN repostAssignments job ON job.identity=alias.identity
-        WHERE a.chatId=:chatId AND a.status='ACTIVE' AND a.repeats=0 AND a.timestamp >= :since
-          AND (:since=0 OR NOT EXISTS (SELECT 1 FROM repostAliases earlier
-              WHERE earlier.identity=alias.identity AND earlier.firstSeen < :since))
+        WHERE a.chatId=:chatId AND a.status='ACTIVE'
           AND (:id IS NULL OR a.id=:id)
           AND NOT EXISTS (SELECT 1 FROM repostAssignments busy
               WHERE busy.profile=:profile AND busy.destination=:destination AND busy.owner=:owner
@@ -46,9 +44,10 @@ internal interface CatalogDao {
           AND NOT EXISTS (SELECT 1 FROM incomeTab i WHERE i.chatId=a.chatId AND i.messageId IS a.messageId AND i.isAllowRepost=0)
           AND (job.identity IS NULL OR (job.profile=:profile AND job.destination=:destination AND job.account=:account
               AND (job.owner IS NULL OR job.owner != :owner) AND job.status IN ('PREPARED','FAILED')))
-        ORDER BY CASE WHEN job.status='FAILED' THEN 1 ELSE 0 END, a.timestamp DESC, a.id DESC LIMIT 1
+        ORDER BY a.repeats ASC, CASE WHEN job.status='FAILED' THEN 1 ELSE 0 END, a.timestamp DESC, a.id DESC
+        LIMIT 1
     """)
-    suspend fun candidate(chatId: Long, profile: String, destination: String, account: String, since: Long, id: Long?, owner: String): AdEntity?
+    suspend fun candidate(chatId: Long, profile: String, destination: String, account: String, id: Long?, owner: String): AdEntity?
 
     @Query("SELECT identity FROM repostAliases WHERE alias=:alias")
     suspend fun identity(alias: String): String?

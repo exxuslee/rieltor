@@ -3,12 +3,15 @@ package com.rieltor.application.orchestration
 import com.rieltor.application.worker.RepostWorker
 import com.rieltor.domain.model.*
 import com.rieltor.domain.repository.PhotoPublisher
-import com.rieltor.infrastructure.config.*
+import com.rieltor.infrastructure.config.IRYNA
+import com.rieltor.infrastructure.config.KATERYNA
 import com.rieltor.infrastructure.database.local.RoomDatabaseStore
 import com.rieltor.infrastructure.database.model.AdEntity
 import com.rieltor.infrastructure.database.repository.CatalogRepository
 import com.rieltor.infrastructure.media.LocalPublicMediaStorage
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import java.nio.file.Files
 import java.time.Instant
@@ -93,17 +96,17 @@ class ProfileDispatchTest {
         }
     }
 
-    @Test fun `each account keeps its legacy schedule for 48 hours with a rotating first pick`() = runBlocking {
+    @Test fun `each account checks hourly during the day with a rotating first pick`() = runBlocking {
         Fixture().use { f ->
             f.connect()
             repeat(120) { f.add(it + 1) }
             val end = f.now + 48 * 3_600_000L
-            val legacy = mutableListOf<Long>()
+            val passes = mutableListOf<Long>()
             val threadTimes = mutableListOf<Long>()
             var pass = 0
             while (f.now < end) {
                 val time = f.now
-                legacy += time
+                passes += time
                 if (threadTimes.count { it > time - 86_400_000L } < 10) threadTimes += time
                 val start = f.calls.size
                 f.worker.runOnce()
@@ -115,16 +118,16 @@ class ProfileDispatchTest {
                     assertEquals(listOf(first to platform, other to platform, first to second, other to second), f.calls.drop(start))
                 }
                 val local = Instant.ofEpochMilli(time).atZone(ZoneId.of("Europe/Kyiv"))
-                val legacyWake = when (local.hour) {
-                    in 7..22 -> time + 7_200_000L
+                val nextWake = when (local.hour) {
+                    in 7..22 -> time + 3_600_000L
                     else -> local.plusDays(if (local.hour >= 23) 1 else 0).withHour(7).withMinute(0)
                         .withSecond(0).withNano(0).toInstant().toEpochMilli()
                 }
-                assertEquals(legacyWake, RepostWorker.nextWake(time))
-                f.now = legacyWake
+                assertEquals(nextWake, RepostWorker.nextWake(time))
+                f.now = nextWake
             }
             for (profile in listOf(IRYNA, KATERYNA)) {
-                assertEquals(legacy.size, f.calls.count { it == profile to RepostDestination.TIKTOK })
+                assertEquals(passes.size, f.calls.count { it == profile to RepostDestination.TIKTOK })
                 assertEquals(threadTimes.size, f.calls.count { it == profile to RepostDestination.THREADS })
             }
             val events = f.db.blocking { it.statisticsDao().publications(null, 200, 0) }
@@ -133,18 +136,19 @@ class ProfileDispatchTest {
         }
     }
 
-    @Test fun `new profile gets next joint pick and only new inventory while quotas stay independent`() = runBlocking {
+    @Test fun `new profile can take an older listing while quotas stay independent`() = runBlocking {
         Fixture().use { f ->
-            f.add(1); f.add(2); f.add(3)
+            val oldListing = f.add(1)
+            f.add(2); f.add(3)
             f.worker.runOnce()
             f.now += 7_200_000
             f.connect()
             f.worker.runOnce()
-            assertEquals(IRYNA, f.calls.last().first)
+            assertEquals(KATERYNA, f.repo.assignment(oldListing)?.profile)
             f.now += 7_200_000
             repeat(4) { f.add(it + 4) }
             f.worker.runOnce()
-            assertEquals(KATERYNA, f.calls.takeLast(4).first().first)
+            assertEquals(IRYNA, f.calls.takeLast(4).first().first)
             val config = f.db.settings
             config.updateProfile(KATERYNA) { it.copy(maxMessagesPer24Hours = 1, threadsMaxMessagesPer24Hours = 1) }
             f.now += 7_200_000

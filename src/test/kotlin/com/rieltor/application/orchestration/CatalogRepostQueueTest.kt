@@ -1,29 +1,38 @@
 package com.rieltor.application.orchestration
 
-import com.rieltor.infrastructure.database.*
 import com.rieltor.domain.model.ListingStatus
 import com.rieltor.domain.model.RepostDestination
 import com.rieltor.domain.model.RepostStatus
+import com.rieltor.infrastructure.database.claimForTest
 import com.rieltor.infrastructure.database.local.RoomDatabaseStore
 import com.rieltor.infrastructure.database.model.AdEntity
+import com.rieltor.infrastructure.database.nextCandidate
 import com.rieltor.infrastructure.database.repository.CatalogRepository
 import java.nio.file.Files
-import kotlin.test.*
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 /** The persisted catalog queue replaces the removed in-memory Telegram coordinator. */
 class CatalogRepostQueueTest {
-    @Test fun `automatic claim rejects a listing that became repeated after selection`() {
+    @Test fun `automatic queue sends fewer repeats first and can send listings with repeats`() {
         RoomDatabaseStore(Files.createTempDirectory("repost-repeat-claim").resolve("test.db")).use { db ->
             val repo = CatalogRepository(db)
-            val id = repo.save(listing(1))
-            val selected = assertNotNull(db.nextCandidate(true, true))
-            repo.save(selected.copy(repeats = 1))
-            for (destination in RepostDestination.entries) {
-                assertFalse(repo.claimForTest(id, destination) != null)
+            val destination = RepostDestination.THREADS
+            val first = repo.save(listing(1))
+            val olderRepeat = repo.save(listing(2).copy(repeats = 1))
+            val newerRepeat = repo.save(listing(3).copy(repeats = 1))
+            val mostRepeats = repo.save(listing(4).copy(repeats = 5))
+            val previousAttempt = assertNotNull(repo.claimForTest(first, destination))
+            repo.finish(previousAttempt, RepostStatus.Failed, 1000)
+
+            for (id in listOf(first, newerRepeat, olderRepeat, mostRepeats)) {
+                assertEquals(id, db.nextCandidate(false, true)?.id)
+                val claim = assertNotNull(repo.claimForTest(id, destination))
+                repo.finish(claim, RepostStatus.Published, 1001)
             }
-            assertNull(db.nextCandidate(true, true))
-            assertEquals("PENDING", repo.listing(id)?.repostTikTok)
-            assertEquals("PENDING", repo.listing(id)?.repostThreads)
+            assertNull(db.nextCandidate(false, true))
         }
     }
 

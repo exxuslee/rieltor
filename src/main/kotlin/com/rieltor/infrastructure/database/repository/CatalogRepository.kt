@@ -1,18 +1,13 @@
 package com.rieltor.infrastructure.database.repository
 
-import com.rieltor.infrastructure.database.model.RepostAssignment
-import com.rieltor.infrastructure.database.model.RepostTurn
-import com.rieltor.infrastructure.database.model.StatisticsEvent
-import com.rieltor.infrastructure.config.IRYNA
-import com.rieltor.infrastructure.config.KATERYNA
 import androidx.room.immediateTransaction
 import androidx.room.useWriterConnection
 import com.rieltor.domain.model.*
+import com.rieltor.infrastructure.config.IRYNA
+import com.rieltor.infrastructure.config.KATERYNA
 import com.rieltor.infrastructure.database.local.CatalogDao
 import com.rieltor.infrastructure.database.local.RoomDatabaseStore
-import com.rieltor.infrastructure.database.model.AdEntity
-import com.rieltor.infrastructure.database.model.IncomingEntity
-import com.rieltor.infrastructure.database.model.IncomingStatus
+import com.rieltor.infrastructure.database.model.*
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 
@@ -258,7 +253,7 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
         }
     }
 
-    data class Slot(val profile: String, val destination: RepostDestination, val account: String, val since: Long = 0)
+    data class Slot(val profile: String, val destination: RepostDestination, val account: String)
     data class Claim(val row: AdEntity, val slot: Slot, val job: RepostAssignment)
 
     fun assignment(id: Long) = transaction { dao ->
@@ -285,7 +280,7 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
             }
             remaining.remove(slot)
             val row = dao.candidate(sourceChat, profile, slot.destination.name, slot.account,
-                slot.since, id, database.dispatchSession) ?: continue
+                id, database.dispatchSession) ?: continue
             val identity = dao.link(row)
             val previous = dao.assignment(identity)
             val job = (previous ?: RepostAssignment(identity, java.util.UUID.randomUUID().toString(),
@@ -311,7 +306,7 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
         val row = dao.listing(claim.row.id)
         check(row != null && row.chatId == claim.row.chatId && row.status == ListingStatus.Active &&
             row.sourceRevision == claim.row.sourceRevision && row.adId == claim.row.adId &&
-            row.messageId == claim.row.messageId && row.repeats == 0 && isAllowRepost(dao, row.id)) { "Advertisement changed or forbids reposting" }
+            row.messageId == claim.row.messageId && isAllowRepost(dao, row.id)) { "Advertisement changed or forbids reposting" }
         dao.assign(job.copy(status = "SENDING"))
         mirrorStatus(dao, row.id, claim.slot.destination, "SENDING")
     }

@@ -11,7 +11,7 @@ internal fun CatalogRepository.claimForTest(id: Long, destination: RepostDestina
 
 internal fun RoomDatabaseStore.nextCandidate(tiktok: Boolean, threads: Boolean) = blocking { room ->
     RepostDestination.entries.filter { if (it == RepostDestination.TIKTOK) tiktok else threads }.firstNotNullOfOrNull {
-        room.catalogDao().candidate(REPOST_SOURCE_CHAT_ID, "iryna", it.name, "test", 0L, null, dispatchSession)
+        room.catalogDao().candidate(REPOST_SOURCE_CHAT_ID, "iryna", it.name, "test", null, dispatchSession)
     }
 }
 

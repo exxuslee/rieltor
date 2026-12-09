@@ -1,12 +1,13 @@
 package com.rieltor.application.orchestration
 
-import com.rieltor.infrastructure.database.*
 import com.rieltor.application.worker.RepostWorker
 import com.rieltor.domain.model.*
 import com.rieltor.domain.repository.PhotoPublisher
 import com.rieltor.domain.repository.PublisherBackpressureException
+import com.rieltor.infrastructure.database.claimForTest
 import com.rieltor.infrastructure.database.local.RoomDatabaseStore
 import com.rieltor.infrastructure.database.model.AdEntity
+import com.rieltor.infrastructure.database.nextCandidate
 import com.rieltor.infrastructure.database.repository.CatalogRepository
 import com.rieltor.infrastructure.media.LocalPublicMediaStorage
 import kotlinx.coroutines.runBlocking
@@ -16,8 +17,8 @@ import kotlin.test.*
 
 class RepostWorkerTest {
     @Test
-    fun `automatic queues publish only zero repeat listings without reserving slots for repeats`() = runBlocking {
-        val directory = Files.createTempDirectory("repost-no-repeats")
+    fun `automatic queues publish listings in order of increasing repeats`() = runBlocking {
+        val directory = Files.createTempDirectory("repost-repeat-priority")
         RoomDatabaseStore(directory.resolve("test.db")).use { db ->
             db.settings.updateProfile { it.copy(tiktokEnabled = true, threadsEnabled = true, minIntervalMs = 0) }
             val repo = CatalogRepository(db)
@@ -41,7 +42,6 @@ class RepostWorkerTest {
                     override val destination = target
                     override val maxPhotoCount = 20
                     override suspend fun publish(photoUrls: List<String>, caption: String?): PublishReceipt {
-                        assertContains(caption.orEmpty(), "Original")
                         calls += target
                         return PublishReceipt("published-$target", "creator", "PUBLIC")
                     }
@@ -51,12 +51,12 @@ class RepostWorkerTest {
                 worker.runOnce()
                 worker.runOnce()
             }
-            assertEquals(listOf(RepostDestination.TIKTOK), calls)
+            assertEquals(listOf(RepostDestination.TIKTOK, RepostDestination.THREADS, RepostDestination.THREADS), calls)
             assertEquals(listOf(originalId), db.settings.profile().slotReservations.map { it.listingId })
-            assertTrue(db.settings.profile().threadsSlotReservations.isEmpty())
+            assertEquals(repeatedIds, db.settings.profile().threadsSlotReservations.map { it.listingId })
             for (id in repeatedIds) {
                 assertEquals("PENDING", repo.listing(id)?.repostTikTok)
-                assertEquals("PENDING", repo.listing(id)?.repostThreads)
+                assertEquals("PUBLISHED", repo.listing(id)?.repostThreads)
             }
             assertNull(db.nextCandidate(true, false))
             assertNull(db.nextCandidate(false, true))

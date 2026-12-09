@@ -17,7 +17,7 @@ import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import java.time.Duration
 import java.time.ZoneId
-import java.util.UUID
+import java.util.*
 import java.util.concurrent.atomic.AtomicBoolean
 
 class RepostWorker(
@@ -76,8 +76,7 @@ class RepostWorker(
             val publisher = accounts.getValue(key)
             val profile = settings.profile(key.first)
             if (!profile.enabled(key.second) || settings.waitMillis(time, key.second, key.first) > 0) return@mapNotNull null
-            val since = if (key.first == "iryna") 0 else profile.connectedAt ?: return@mapNotNull null
-            publisher.accountId?.let { CatalogRepository.Slot(key.first, key.second, it, since) }
+            publisher.accountId?.let { CatalogRepository.Slot(key.first, key.second, it) }
         }
         repository.reserveSlots(slots).filter { claim ->
             val slot = claim.slot
@@ -169,7 +168,7 @@ class RepostWorker(
         fun nextWake(time: Long): Long {
             val local = java.time.Instant.ofEpochMilli(time).atZone(zone)
             val hour = local.hour
-            if (hour in 7..22) return time + Duration.ofHours(2).toMillis()
+            if (hour in 7..22) return time + Duration.ofHours(1).toMillis()
             val day = if (hour >= 23) local.toLocalDate().plusDays(1) else local.toLocalDate()
             return day.atTime(7, 0).atZone(zone).toInstant().toEpochMilli()
         }
