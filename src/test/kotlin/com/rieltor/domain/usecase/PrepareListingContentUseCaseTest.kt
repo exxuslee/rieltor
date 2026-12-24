@@ -258,12 +258,15 @@ class PrepareListingContentUseCaseTest {
             Ціна 45500${'$'}
             Оформлення 12%
             Готівка, сертифікат
+            Тільки ГОТІВКА!
         """.trimIndent()
 
         val listing = requireNotNull(prepareContent(source))
         val text = publicText(listing)
 
         assertContains(listing.keyParameters, "Площа 24,5м2")
+        assertEquals("сертифікат", listing.governmentPrograms)
+        assertFalse(text.contains("тільки", ignoreCase = true))
         assertNull(listing.registration)
         assertFalse(text.contains("Поверх 5/5"))
         assertFalse(text.contains("Опалення електричне"))
