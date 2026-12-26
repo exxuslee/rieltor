@@ -114,7 +114,7 @@ class RepostWorker(
             val listing = listingMapper.toMessage(row, profile.repostContactPhone).copy(contactName = profile.name)
             if (claim != null) {
                 publisher.awaitPublishSlot()
-                check(repository.isAllowRepost(row.id))
+                check(repository.isAllowRepost(row.id, claim.sourceChat))
             }
             val selection = settings.reserveCaption(attempt, slot.destination, slot.profile)
             val caption = captionFormatter.format(listing, selection.style, CatalogCodes.locationName(row.location),

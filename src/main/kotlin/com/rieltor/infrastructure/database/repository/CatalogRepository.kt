@@ -142,13 +142,8 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
         return row
     }
 
-    private suspend fun isAllowRepost(dao: CatalogDao, id: Long): Boolean {
-        val row = dao.listing(id) ?: return false
-        val source = row.messageId?.let { dao.source(row.chatId, it) }
-        return source?.isAllowRepost != false
-    }
-
-    fun isAllowRepost(id: Long): Boolean = transaction { isAllowRepost(it, id) }
+    fun isAllowRepost(id: Long, sourceChat: Long = REPOST_SOURCE_CHAT_ID): Boolean =
+        transaction { it.isAutomaticRepostAllowed(id, sourceChat) }
 
     fun save(row: AdEntity): Long =
         transaction { it.saveListing(validate(row)).takeIf { id -> id > 0 } ?: row.id }
@@ -216,10 +211,19 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
             // Same source is an edit; different posts are duplicates only when their adId matches.
             val matches = dao.promotionMatches(prepared.chatId, prepared.messageId, prepared.adId)
             val old = matches.maxByOrNull { it.timestamp }
+            val promotedSource = current.copy(
+                status = IncomingStatus.Promoted,
+                repostAdId = prepared.adId.takeIf { current.chatId == REPOST_SOURCE_CHAT_ID },
+            )
             // An old queued/replayed message must not overwrite a newer price or extend its lifetime.
             if (old != null && old.timestamp > prepared.timestamp) {
                 if (old.chatId != prepared.chatId || old.messageId != prepared.messageId) {
-                    dao.deleteSource(prepared.chatId, prepared.messageId)
+                    if (promotedSource.repostAdId == old.adId && old.chatId != REPOST_SOURCE_CHAT_ID) {
+                        dao.saveSource(promotedSource.copy(mediaManifest = "[]"))
+                        dao.link(prepared)
+                    } else {
+                        dao.deleteSource(prepared.chatId, prepared.messageId)
+                    }
                 }
                 return@transaction false
             }
@@ -234,11 +238,13 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
             val repeats = (sameAd?.repeats ?: 0) + if (isRepeat) 1 else 0
             matches.filter { it.id != old?.id }.forEach { dao.deleteListing(it.id) }
             matches.filter { (it.chatId != prepared.chatId || it.messageId != prepared.messageId) }
+                // Preserve the NOVATOR source when the same object is displayed from another chat.
+                .filterNot { it.chatId == REPOST_SOURCE_CHAT_ID && prepared.chatId != it.chatId && prepared.adId == it.adId }
                 .forEach { dao.deleteSource(it.chatId, it.messageId) }
             val listingRow = prepared.copy(id = old?.id ?: prepared.id, repeats = repeats)
             val acceptedId = dao.saveListing(validate(listingRow))
             record("ACCEPTED", current, now, acceptedId, listingRow.adId)
-            dao.saveSource(current.copy(status = IncomingStatus.Promoted))
+            dao.saveSource(promotedSource)
             true
         }
 
@@ -254,7 +260,7 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
     }
 
     data class Slot(val profile: String, val destination: RepostDestination, val account: String)
-    data class Claim(val row: AdEntity, val slot: Slot, val job: RepostAssignment)
+    data class Claim(val row: AdEntity, val slot: Slot, val job: RepostAssignment, val sourceChat: Long)
 
     fun assignment(id: Long) = transaction { dao ->
         dao.listing(id)?.let { dao.assignment(dao.link(it)) }
@@ -292,7 +298,7 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
                 val other = if (slot.destination == RepostDestination.TIKTOK) "THREADS" else "TIKTOK"
                 dao.turn(RepostTurn(profile, other, preferredDestination, job.attempt))
             }
-            claims += Claim(row, slot, job)
+            claims += Claim(row, slot, job, sourceChat)
             if (id != null) break
             profile = nextProfile
         }
@@ -306,7 +312,9 @@ class CatalogRepository(private val database: RoomDatabaseStore) {
         val row = dao.listing(claim.row.id)
         check(row != null && row.chatId == claim.row.chatId && row.status == ListingStatus.Active &&
             row.sourceRevision == claim.row.sourceRevision && row.adId == claim.row.adId &&
-            row.messageId == claim.row.messageId && isAllowRepost(dao, row.id)) { "Advertisement changed or forbids reposting" }
+            row.messageId == claim.row.messageId && dao.isAutomaticRepostAllowed(row.id, claim.sourceChat)) {
+            "Advertisement changed or forbids reposting"
+        }
         dao.assign(job.copy(status = "SENDING"))
         mirrorStatus(dao, row.id, claim.slot.destination, "SENDING")
     }

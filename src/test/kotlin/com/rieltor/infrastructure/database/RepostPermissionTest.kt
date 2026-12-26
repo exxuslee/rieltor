@@ -5,9 +5,11 @@ import androidx.sqlite.execSQL
 import com.rieltor.domain.model.ListingStatus
 import com.rieltor.domain.model.REPOST_SOURCE_CHAT_ID
 import com.rieltor.domain.model.RepostDestination
+import com.rieltor.domain.model.RepostStatus
 import com.rieltor.domain.model.SourceMessage
 import com.rieltor.infrastructure.database.local.RoomDatabaseStore
 import com.rieltor.infrastructure.database.model.AdEntity
+import com.rieltor.infrastructure.database.model.IncomingStatus
 import com.rieltor.infrastructure.database.repository.CatalogRepository
 import java.nio.file.Files
 import kotlin.test.*
@@ -58,6 +60,88 @@ class RepostPermissionTest {
             assertTrue(repo.isAllowRepost(allowedWithOldText))
             assertTrue(repo.claimForTest(allowedWithOldText, RepostDestination.TIKTOK) != null)
         }
+    }
+
+    @Test fun `a newer catalog copy remains eligible on either platform when NOVATOR also has the ad`() {
+        for (destination in RepostDestination.entries) for (novatorFirst in listOf(true, false)) {
+            RoomDatabaseStore(Files.createTempDirectory("repost-cross-chat").resolve("test.db")).use { db ->
+                val repo = CatalogRepository(db)
+                val novator = source("Продам квартиру")
+                val catalog = novator.copy(chatId = -200, messageId = 2, sourceCreatedAt = 200)
+                if (novatorFirst) {
+                    assertTrue(promote(repo, novator))
+                    assertTrue(promote(repo, catalog))
+                } else {
+                    assertTrue(promote(repo, catalog))
+                    assertNull(repo.claimForTest(repo.listings().single().id, destination))
+                    assertFalse(promote(repo, novator))
+                }
+                val listing = repo.listings().single()
+                assertEquals(catalog.chatId, listing.chatId)
+                assertEquals(catalog.messageId, listing.messageId)
+                assertEquals(IncomingStatus.Promoted, repo.source(novator.chatId, novator.messageId)?.status)
+
+                val claim = assertNotNull(repo.claimForTest(listing.id, destination))
+                repo.finish(claim, RepostStatus.Published, 500)
+                assertNull(repo.claimForTest(listing.id, RepostDestination.THREADS))
+                assertNull(repo.claimForTest(listing.id, RepostDestination.TIKTOK))
+            }
+        }
+    }
+
+    @Test fun `a NOVATOR edit or deletion invalidates a queued copy from the other chat`() {
+        RoomDatabaseStore(Files.createTempDirectory("repost-cross-chat-edit").resolve("test.db")).use { db ->
+            val repo = CatalogRepository(db)
+            val novator = source("Продам квартиру")
+            assertTrue(promote(repo, novator))
+            assertTrue(promote(repo, novator.copy(chatId = -200, messageId = 2, sourceCreatedAt = 300)))
+            val id = repo.listings().single().id
+            val slot = CatalogRepository.Slot("iryna", RepostDestination.THREADS, "test")
+            val claim = repo.reserveSlots(listOf(slot), id).single()
+            val forbidden = source("Продам квартиру, без реклами", edited = 200)
+            repo.receive(forbidden, 400, 0)
+            assertEquals("Advertisement changed or forbids reposting",
+                assertFailsWith<IllegalStateException> { repo.markSending(claim) }.message)
+            repo.finish(claim, RepostStatus.Failed, 500)
+            assertFalse(promote(repo, forbidden))
+            assertFalse(repo.isAllowRepost(id))
+            assertNull(repo.claimForTest(id, RepostDestination.THREADS))
+
+            assertFalse(promote(repo, source("Продам квартиру", edited = 250)))
+            assertTrue(repo.isAllowRepost(id))
+            repo.delete(novator.chatId, novator.messageId, 600)
+            assertFalse(repo.isAllowRepost(id))
+            assertNotNull(repo.publicListing(id))
+        }
+    }
+
+    @Test fun `v42 migration preserves NOVATOR provenance for existing promoted ads`() {
+        val path = Files.createTempDirectory("repost-source-migration").resolve("test.db")
+        val novator = source("Продам квартиру")
+        RoomDatabaseStore(path).use { db ->
+            assertTrue(promote(CatalogRepository(db), novator))
+        }
+        BundledSQLiteDriver().open(path.toString()).use {
+            it.execSQL("DROP INDEX index_incomeTab_repostAdId_chatId")
+            it.execSQL("ALTER TABLE incomeTab DROP COLUMN repostAdId")
+            it.execSQL("PRAGMA user_version=42")
+        }
+        RoomDatabaseStore(path).use { db ->
+            val repo = CatalogRepository(db)
+            assertTrue(promote(repo, novator.copy(chatId = -200, messageId = 2, sourceCreatedAt = 200)))
+            assertNotNull(repo.claimForTest(repo.listings().single().id, RepostDestination.TIKTOK))
+        }
+    }
+
+    private fun promote(repo: CatalogRepository, message: SourceMessage): Boolean {
+        repo.receive(message, 400, 0)
+        val incoming = assertNotNull(repo.source(message.chatId, message.messageId))
+        assertTrue(repo.stage(incoming, IncomingStatus.ReadyForMedia, 400))
+        assertTrue(repo.claim(incoming, 400))
+        return repo.promote(incoming, listing().copy(
+            chatId = message.chatId, messageId = message.messageId,
+            timestamp = maxOf(message.sourceCreatedAt, message.sourceEditedAt),
+        ), 400)
     }
 
     @Test fun `v34 migration backfills permissions without losing existing messages`() {

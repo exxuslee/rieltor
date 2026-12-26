@@ -9,6 +9,7 @@ import com.rieltor.domain.model.ListingStatus
     tableName = "incomeTab", indices = [
         Index(value = ["chatId", "messageId"], unique = true),
         Index(value = ["status", "verifyAfter"]),
+        Index(value = ["repostAdId", "chatId"]),
     ]
 )
 @kotlinx.serialization.Serializable
@@ -34,6 +35,7 @@ data class IncomingEntity(
     val sourcePhotos: String = "[]",
     val attemptCount: Int = 0,
     val nextAttemptAt: Long = 0,
+    val repostAdId: String? = null,
 )
 
 @Entity(

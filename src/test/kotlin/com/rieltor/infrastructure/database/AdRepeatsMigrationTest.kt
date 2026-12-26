@@ -69,7 +69,12 @@ class AdRepeatsMigrationTest {
             RoomDatabaseStore(path).use { db ->
                 val repo = CatalogRepository(db)
                 assertEquals(original.copy(repeats = 2), repo.listing(original.id))
-                assertEquals(sources, repo.incoming().sortedBy { it.messageId }.map { it.copy(id = 0) })
+                val expectedSources = sources.map { source ->
+                    if (source.messageId == original.messageId && source.chatId == original.chatId) {
+                        source.copy(repostAdId = original.adId)
+                    } else source
+                }
+                assertEquals(expectedSources, repo.incoming().sortedBy { it.messageId }.map { it.copy(id = 0) })
                 db.blocking { room ->
                     val counts = room.statisticsDao().counts(null)
                     assertEquals(3L, counts.filter { it.kind == "ACCEPTED" }.sumOf { it.count })

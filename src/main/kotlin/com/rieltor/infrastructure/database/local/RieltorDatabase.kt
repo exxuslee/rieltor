@@ -7,6 +7,7 @@ import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.rieltor.domain.model.REPOST_SOURCE_CHAT_ID
 import com.rieltor.domain.usecase.PrepareCatalogListingUseCase
 import com.rieltor.infrastructure.database.model.*
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +18,7 @@ import java.nio.file.attribute.PosixFilePermission
 
 @Database(
     entities = [IncomingEntity::class, AdEntity::class, StatisticsEvent::class, RepostAssignment::class, RepostAlias::class, RepostTurn::class],
-    version = 42,
+    version = 43,
     exportSchema = true,
 )
 internal abstract class RieltorDatabase : RoomDatabase() {
@@ -28,6 +29,20 @@ internal abstract class RieltorDatabase : RoomDatabase() {
 // Migrations up to 22 intentionally keep the historical table name `incoming_telegram_messages`:
 // it is what the schema was called at those versions. The table becomes `incomeTab` in 22 -> 23.
 private fun migrations(stabilityMs: Long) = arrayOf(
+    object : Migration(42, 43) {
+        override fun migrate(connection: SQLiteConnection) {
+            val hasRepostAdId = connection.prepare("PRAGMA table_info(incomeTab)").use { columns ->
+                generateSequence { if (columns.step()) columns.getText(1) else null }.any { it == "repostAdId" }
+            }
+            if (!hasRepostAdId) connection.execSQL("ALTER TABLE incomeTab ADD COLUMN repostAdId TEXT")
+            connection.execSQL("""
+                UPDATE incomeTab SET repostAdId=(
+                    SELECT adId FROM adsTab WHERE chatId=incomeTab.chatId AND messageId=incomeTab.messageId
+                ) WHERE chatId=$REPOST_SOURCE_CHAT_ID AND status='PROMOTED' AND repostAdId IS NULL
+            """.trimIndent())
+            connection.execSQL("CREATE INDEX IF NOT EXISTS index_incomeTab_repostAdId_chatId ON incomeTab(repostAdId, chatId)")
+        }
+    },
     object : Migration(41, 42) {
         override fun migrate(connection: SQLiteConnection) = backfillLocations(connection, setOf("BLYSTAVYTSIA"))
     },

@@ -3,6 +3,14 @@ package com.rieltor.infrastructure.database.local
 import androidx.room.*
 import com.rieltor.infrastructure.database.model.*
 
+private const val REPOST_SOURCE_ALLOWED = """
+    (a.chatId=:chatId OR EXISTS (
+        SELECT 1 FROM incomeTab i WHERE i.repostAdId=a.adId AND i.chatId=:chatId
+          AND i.status='PROMOTED' AND i.isAllowRepost=1
+    ))
+    AND NOT EXISTS (SELECT 1 FROM incomeTab i WHERE i.chatId=a.chatId AND i.messageId IS a.messageId AND i.isAllowRepost=0)
+"""
+
 @Dao
 internal interface CatalogDao {
     @Query("SELECT * FROM incomeTab")
@@ -36,18 +44,21 @@ internal interface CatalogDao {
         SELECT a.* FROM adsTab a
         LEFT JOIN repostAliases alias ON alias.alias='ad:' || a.adId
         LEFT JOIN repostAssignments job ON job.identity=alias.identity
-        WHERE a.chatId=:chatId AND a.status='ACTIVE'
+        WHERE a.status='ACTIVE'
           AND (:id IS NULL OR a.id=:id)
           AND NOT EXISTS (SELECT 1 FROM repostAssignments busy
               WHERE busy.profile=:profile AND busy.destination=:destination AND busy.owner=:owner
                 AND busy.status IN ('SENDING','PREPARED'))
-          AND NOT EXISTS (SELECT 1 FROM incomeTab i WHERE i.chatId=a.chatId AND i.messageId IS a.messageId AND i.isAllowRepost=0)
+          AND $REPOST_SOURCE_ALLOWED
           AND (job.identity IS NULL OR (job.profile=:profile AND job.destination=:destination AND job.account=:account
               AND (job.owner IS NULL OR job.owner != :owner) AND job.status IN ('PREPARED','FAILED')))
         ORDER BY a.repeats ASC, CASE WHEN job.status='FAILED' THEN 1 ELSE 0 END, a.timestamp DESC, a.id DESC
         LIMIT 1
     """)
     suspend fun candidate(chatId: Long, profile: String, destination: String, account: String, id: Long?, owner: String): AdEntity?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM adsTab a WHERE a.id=:id AND a.status='ACTIVE' AND $REPOST_SOURCE_ALLOWED)")
+    suspend fun isAutomaticRepostAllowed(id: Long, chatId: Long): Boolean
 
     @Query("SELECT identity FROM repostAliases WHERE alias=:alias")
     suspend fun identity(alias: String): String?
